@@ -10,6 +10,7 @@ import { createPopup, Popup } from "/node_modules/@d3x0r/popups2/popups.js";
 import { fillFromURL } from "/node_modules/@d3x0r/popups2/core/fill-from-url.js";
 import { Alert } from "/node_modules/@d3x0r/popups2/forms/alert.js";
 import { SashPicker } from "./sash-picker.js";
+import loginServer from "/internal/loginServer";
 
 /**
  * @typedef {object} LoginFormOptions
@@ -30,7 +31,7 @@ export function makeLoginForm( doLogin, opts ) {
 	const loginForm = createPopup( "Connecting", opts?.parent, { enableClose: false } );
 	let pickSashForm = null;
 
-	const form = opts?.useForm || "loginForm.html";
+	const form = opts?.useForm || (location.protocol + "//"+loginServer.loginRemote+":"+loginServer.loginRemotePort+"/login/loginForm.html");
 	let wsClient = opts?.wsLoginClient;
 
 	loginForm.connect = function() {

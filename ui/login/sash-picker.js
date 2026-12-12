@@ -10,6 +10,7 @@
 
 import { Popup } from "/node_modules/@d3x0r/popups2/popups.js";
 import { fillFromURL } from "/node_modules/@d3x0r/popups2/core/fill-from-url.js";
+import loginServer from "/internal/loginServer";
 
 /**
  * @typedef {object} SashPickerOptions
@@ -25,15 +26,16 @@ export class SashPicker extends Popup {
 
 	/** @param {SashPickerOptions} [opts] */
 	constructor( opts ) {
+		const basePath = location.protocol + "//"+loginServer.loginRemote+":"+loginServer.loginRemotePort+"/login/";
 		super( "Please select login role", null, { enableClose: false } );
-		const form = opts?.useSashForm || "pickSashForm.html";
+		const form = opts?.useSashForm || (basePath+"pickSashForm.html");
 
-		import( opts?.sashScript || "pickSashForm.js" ).then( ( sashModule ) => {
+		import( opts?.sashScript || (basePath+"pickSashForm.js") ).then( ( sashModule ) => {
 			this.sashModule = sashModule;
 			// NOTE: original referenced undefined `pickSashForm`; behavior preserved.
 			sashModule.setForm( this );
-		} ).catch( () => {
-			console.log( "Sash form resulted with an error?" );
+		} ).catch( (err) => {
+			console.log( "Sash form resulted with an error?",err );
 		} );
 
 		this.hide();

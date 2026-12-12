@@ -2,6 +2,16 @@
 	//publicAddresses: ["192.168.173.13:8089"], // available addresses to connect to or 
 	//publicAddress: "192.168.173.13:8089",
     //certPath : "/etc/letsencrypt/live/d3x0r.org-0004",
-	allowGuestServices:true
+	allowGuestServices:true,
+   providers: {
+		google: {
+			//client_id: '710795352839-q4n1q1ckih9erp8g3qfnifplc6o5mmre.apps.googleusercontent.com',
+
+			//clientId:"…apps.googleusercontent.com", clientSecret:"…" 
+		},
+   microsoft: { clientId:"…", clientSecret:"…", enabled:false }  // configured, not shown
+  , yahoo:     { clientId:"…", clientSecret:"…", create:false }   // only accounts already linked
+  , facebook:  { clientId:"…", clientSecret:"…" }
+	} 
 }
 
