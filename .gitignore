@@ -2,3 +2,7 @@
 /package-lock.json
 /node_modules
 /fs
+server/certgen/
+tests/.tmp*
+sqlite.db
+_claude_slab.out

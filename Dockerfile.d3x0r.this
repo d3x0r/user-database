@@ -1,0 +1,12 @@
+
+FROM scratch
+WORKDIR /app
+VOLUME fs
+
+copy --from=d3x0r/node-alpine-extra /app/node_modules /app/node_modules
+copy --from=d3x0r/node-alpine-build /app/sack.vfs /app/node_modules/sack.vfs
+copy . .
+#RUN yarn install --production
+CMD ["node", "--inspect", "--experimental-loader=sack.vfs/import.mjs", "userDbServer.mjs", "5000"]
+EXPOSE 5000
+#CMD ["node"]
