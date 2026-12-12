@@ -1,6 +1,14 @@
 {
 	//publicAddresses: ["192.168.173.13:8089"], // available addresses to connect to or 
 	//publicAddress: "192.168.173.13:8089",
-    //certPath : "/etc/letsencrypt/live/d3x0r.org-0004",
+    //certPath : "...",
+   providers: {
+		google: {
+			//clientId:"…apps.googleusercontent.com", clientSecret:"…" 
+		},
+   microsoft: { clientId:"…", clientSecret:"…", enabled:false }  // configured, not shown
+  , yahoo:     { clientId:"…", clientSecret:"…", create:false }   // only accounts already linked
+  , facebook:  { clientId:"…", clientSecret:"…" }
+
 }
 
