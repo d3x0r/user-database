@@ -76,6 +76,9 @@ Sashes can be created by (anyone?), and any badges they have on any sashes they 
 Users, again, have a default sash, which can be reassigned to a new sash.  The login server itself is supposed to provide a service which 
 allows such managment interfaces to work... this is an In-Dev feature, with not enough valid information on usage of the system.
 
+![profile form with eome extra private data](assets/profile-form.png)
+
+
 ## Service Information
 
 - org : organization the domain and service belongs to
@@ -244,6 +247,9 @@ adds TLS.
 - An account a provider made has no password until one is set on the profile page.
 - A page that is not the login server's own, on its host, or on a registered domain is asked to confirm
   before it is signed in.
+
+![login form with some providers example](assets/login-form.png)
+
 
 ## Example code below
 
