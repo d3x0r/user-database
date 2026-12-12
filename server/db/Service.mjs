@@ -5,6 +5,7 @@ import {Badge} from "./Badge.mjs"
 import {Sash} from "./Sash.mjs"
 import {l,StoredObject,settle} from "../userDb.mjs"
 import {ServiceData} from "./ServiceData.mjs"
+import {builtinBadges, declaredBadges} from "../approvals.mjs"
 
 export class StoredService{
 	srvc = new Service();
@@ -404,7 +405,7 @@ export class Service  extends StoredObject{
 	// service was first created) may declare badges the master sash doesn't have yet.
 	// Add the missing ones; existing badges and user sashes are left alone.
 	async syncBadges( badges ) {
-		if( !badges || "object" !== typeof badges ) return 0;
+		badges = Object.assign( declaredBadges( badges ), await builtinBadges( this, this.createdBy ) );
 		let sash = this.masterSash;
 		sash = this.masterSash = await settle( sash );
 		if( !sash ) return 0;
@@ -424,6 +425,8 @@ export class Service  extends StoredObject{
 		return adds;
 	}
 	async makeBadges( badges, forUser ) {
+		// what the service declared, and the grant badges only the login server makes
+		badges = Object.assign( declaredBadges( badges ), await builtinBadges( this, forUser ) );
 		if( this.masterSash.badges.length ){
 			const sash = this.masterSash;//await forUser.getSash( this.#domain.org.name );
 			let adds = 0;

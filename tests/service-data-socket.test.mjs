@@ -40,7 +40,7 @@ function done( code ) {
 	try { server.kill(); } catch( err ) {}
 	setTimeout( ()=>{ try { fs.rmSync( work, { recursive:true, force:true } ); } catch( err ) {} process.exit( code ); }, 300 );
 }
-const giveUp = setTimeout( ()=>{ console.log( "FAIL - timed out\n---- server log tail ----\n" + serverLog.slice( -3000 ) ); done( 1 ); }, 45000 );
+const giveUp = setTimeout( ()=>{ console.log( "FAIL - timed out\n---- server log tail ----\n" + serverLog.slice( -3000 ) ); fs.writeFileSync( path.join( here, ".last-server.log" ), serverLog ); done( 1 ); }, 45000 );
 
 // a socket whose messages can be awaited by a test
 function connect( protocol ) {

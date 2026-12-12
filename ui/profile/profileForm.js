@@ -46,6 +46,7 @@ export class ProfileContent {
 		this.#el.emailPassword.addEventListener( "keydown", ( evt )=>{ if( evt.key === "Enter" ) this.saveEmail(); } );
 
 		this.#onProfile = profileState.on( "profile", ( data )=>this.render( data ) );
+		profileState.on( "notice", ( text )=>this.status( text ) );
 		this.#onDisconnect = profileState.on( "disconnect", ()=>this.status( "Disconnected from the profile service.", true ) );
 		if( profileState.data ) this.render( profileState.data );
 		else this.status( "Loading profile..." );
@@ -77,6 +78,7 @@ export class ProfileContent {
 		el.emailState.textContent = data.guest ? "none" : ( data.hasEmail ? "on file" : "none on file" );
 		el.toggleEmail.querySelector( ".buttonInner" ).textContent = data.hasEmail ? "Change" : "Add";
 		this.renderProviders( data );
+		this.renderApprovals( data );
 
 		el.sashes.textContent = "";
 		if( !data.sashes || !data.sashes.length ) {
@@ -469,6 +471,36 @@ export class ProfileContent {
 	}
 
 	// the sign-ins this server offers: add one to the account, or take it off
+	// registrations this account may let in: a new domain, service, or instance of one
+	renderApprovals( data ) {
+		const q = ( id )=>this.#root.querySelector( "#" + id );
+		const list = data.approvals || [];
+		q( "approvalSection" ).style.display = list.length ? "" : "none";
+		const box = q( "approvals" );
+		box.textContent = "";
+		const what = { domain:"New domain", service:"New service", instance:"New instance" };
+		for( const a of list ) {
+			const row = document.createElement( "div" );
+			row.className = "profile-row";
+			const text = document.createElement( "span" );
+			text.textContent = ( what[a.kind] || a.kind ) + ": " + a.service + "@" + a.domain + " (" + a.org + ")"
+				+ ( a.address ? " from " + a.address : "" );
+			if( a.description ) text.title = a.description;
+			row.appendChild( text );
+			for( const [ op, label, done ] of [ [ "approve", "Approve", "Approved." ], [ "deny", "Refuse", "Refused." ] ] ) {
+				const button = document.createElement( "button" );
+				button.className = "button";
+				const inner = document.createElement( "span" );
+				inner.className = "buttonInner";
+				inner.textContent = label;
+				button.appendChild( inner );
+				popups.handleButtonEvents( button, ()=>this.run( { op, request:a.id }, done ) );
+				row.appendChild( button );
+			}
+			box.appendChild( row );
+		}
+	}
+
 	renderProviders( data ) {
 		const q = ( id )=>this.#root.querySelector( "#" + id );
 		const list = data.providers || [];

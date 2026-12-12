@@ -50,7 +50,17 @@ import {sameService, domainName} from "./db/Service.mjs"
 import {sameSash} from "./db/Sash.mjs"
 import {ServiceData, serviceGetData, serviceSetData, mergeFields, splitPatch, userView, userPatch, domainVisible, originHost} from "./db/ServiceData.mjs"
 import {Providers, callbackPage} from "./providers.mjs"
+import {mayGrant, grantTag, isGrantTag, requestApproval, pendingFor, decide, watch, cancelFor, isAdmitted, isWaiting, addressOf} from "./approvals.mjs"
 const providers = new Providers( config );
+
+// is this registration the login server's own service (service.jsox beside it)
+let ownService;
+function isOwnService( svc ) {
+	if( ownService === undefined ) {
+		try { ownService = JSOX.parse( sack.Volume.readAsString( "service.jsox" ) ); } catch( err ) { ownService = null; }
+	}
+	return !!ownService && !!svc && svc.domain === ownService.domain && svc.service === ownService.service;
+}
 
 // the name of the organization a service belongs to
 function orgName( service ) {
@@ -287,8 +297,11 @@ export class UserServer extends Protocol {
 		} else 
 			return false;
 
+		let unwatch = null; // set while this is a profile page that hears about approvals
 		ws.ws.onclose = function(code,reason) {
 			//console.log( "Remote closed" );
+			cancelFor( ws );
+			if( unwatch ) unwatch();
 			ws.on("close", [code,reason] );	
 			for( let s = 0; s < l.states.length; s++ ) {
 				const st = l.states[s];
@@ -330,6 +343,7 @@ export class UserServer extends Protocol {
 					return;
 				}
 				l.expect.delete( msg_ );
+				if( user.user && !user.user.guest ) unwatch = watch( ws, user.user );
 				try {
 					ws.send( JSOX.stringify( await profileSummary( user ) ) );
 				} catch( err ) {
@@ -442,9 +456,16 @@ export class UserServer extends Protocol {
 					}
 					return reply( { ok:true, domain:section.domain, rev } );
 				}
+				case "approve":
+				case "deny": {
+					if( !account || account.guest ) return reply( { ok:false, error:"Guests cannot settle requests." } );
+					return reply( await decide( String( msg.request ), account, msg.op === "approve" ) );
+				}
 				case "createSash": {
 					const m = await managedService( account, msg.domain, msg.service );
 					if( !m ) return reply( { ok:false, error:"You do not manage that service." } );
+					const blocked = await cannotHandOut( account, m.service, msg.badges, [] );
+					if( blocked ) return reply( { ok:false, error:"You do not hold " + blocked + " to give it out." } );
 					const sash = await m.service.createSash( msg.name );
 					if( msg.badges && msg.badges.length ) await m.service.setSashBadges( sash, msg.badges );
 					return reply( { ok:true, name:sash.name } );
@@ -454,6 +475,8 @@ export class UserServer extends Protocol {
 					if( !m ) return reply( { ok:false, error:"You do not manage that service." } );
 					const sash = await m.service.getSashByName( msg.sash );
 					if( !sash ) return reply( { ok:false, error:"No sash named " + msg.sash + "." } );
+					const blocked = await cannotHandOut( account, m.service, msg.badges, sash.badges );
+					if( blocked ) return reply( { ok:false, error:"You do not hold " + blocked + " to give it out." } );
 					await m.service.setSashBadges( sash, msg.badges );
 					return reply( { ok:true } );
 				}
@@ -504,6 +527,23 @@ export class UserServer extends Protocol {
 		}
 
 		// the account's sash for (domain, service), if it lets them manage that service's sashes
+		// Managing a service's sashes is not enough to hand out a grant badge: the first
+		// grant badge being added that this account could not use itself, or null.
+		async function cannotHandOut( account, service, tags, has ) {
+			const had = [];
+			for( let b of ( has || [] ) ) { b = await settle( b ); if( b && b.tag ) had.push( b.tag ); }
+			for( const tag of ( tags || [] ) ) {
+				if( !isGrantTag( tag ) || had.includes( tag ) ) continue;
+				const kind = ( tag === grantTag.instance ) ? "instance" : tag.startsWith( "grant-service:" ) ? "service" : "domain";
+				const domain = service.domain, org = domain && domain.org;
+				// only the badges that name this service's own domain and organization exist here
+				if( kind === "service" && tag !== grantTag.service( domainName( domain ) ) ) return tag;
+				if( kind === "domain" && ( !org || tag !== grantTag.domain( org.name ) ) ) return tag;
+				if( ( kind === "domain" && !org ) || !( await mayGrant( account, kind, { service, domain, org } ) ) ) return tag;
+			}
+			return null;
+		}
+
 		async function managedService( account, domain, serviceName ) {
 			for( let sash of account.sashes ) {
 				sash = await settle( sash );
@@ -596,6 +636,8 @@ export class UserServer extends Protocol {
 				, hasEmail: !!( account && account.email )
 				, passwordless: !!( account && account.passwordless )
 				// every sign-in offered here, and which of them already open this account
+				// registrations waiting for someone like this account to let them in
+				, approvals: account ? await pendingFor( account ) : []
 				, providers: ( account && !account.guest ) ? providers.list().map( ( p )=>{
 					const mine = ( account.identities || [] ).find( ( i )=>i.provider === p.id );
 					return { id:p.id, label:p.label, icon:p.icon, linked:!!mine, as: mine ? ( mine.email || mine.name || "" ) : "" };
@@ -1150,6 +1192,22 @@ export class UserServer extends Protocol {
 		await srvc.store();
 	}
 
+	// With requireApproval, a registration for a service that exists is held here until
+	// someone who may grant instances lets it in - unless it comes back with an id this
+	// service gave out, came in with the service itself, or is the login server's own.
+	async function instanceAllowed( srvc, ws, msg ) {
+		if( !config.requireApproval || isAdmitted( ws ) ) return;
+		if( msg.sid && srvc.instances.includes( msg.sid ) ) return;
+		const address = addressOf( ws );
+		if( isOwnService( msg.svc ) && [ "::1", "127.0.0.1", "::ffff:127.0.0.1" ].includes( address ) ) return;
+		await new Promise( ( res )=>{
+			requestApproval( ws
+				, { kind:"instance", org:orgName( srvc ) || ( msg.svc && msg.svc.org ), domain:domainName( srvc.domain ), service:srvc.name
+				  , description:msg.svc && msg.svc.description, address, ws }
+				, { may:( u )=>mayGrant( u, "instance", { service:srvc } ), approve:()=>res() } );
+		} );
+	}
+
 	async function handleServiceMsg( ws, msg, state ){
 		// msg.org is 'org.jsox' from the client
 		// sid is the last SID we assigned.
@@ -1159,6 +1217,7 @@ export class UserServer extends Protocol {
 			// this will wait until a client asks for this service; even on reconnect
 			const srvc = await UserDb.getService( ws, msg.svc );
 			//console.log( "Service:", srvc );
+			await instanceAllowed( srvc, ws, msg );
 			await srvc.syncBadges( msg.svc && msg.svc.badges );
 			await syncProfile( srvc, msg.svc && msg.svc.profile );
 			if( state ) state.service = srvc;
@@ -1178,7 +1237,7 @@ export class UserServer extends Protocol {
 			console.log( "otherwise find the service (post reg)", msg );
 			// msg has addr:[], iaddr:[], loc:(uid), sid:false, op:register
 			//       , svc:{badges,description,domain,or,service}
-			const svcInst = await  UserDb.getService( ws, msg.svc ).then( async (s)=>{ await s.syncBadges( msg.svc && msg.svc.badges ); await syncProfile( s, msg.svc && msg.svc.profile ); if( state ) state.service = s; return s.addInstance( ws ); } );
+			const svcInst = await  UserDb.getService( ws, msg.svc ).then( async (s)=>{ await instanceAllowed( s, ws, msg ); await s.syncBadges( msg.svc && msg.svc.badges ); await syncProfile( s, msg.svc && msg.svc.profile ); if( state ) state.service = s; return s.addInstance( ws ); } );
 			if( svcInst ) {
 				// register service finally gets a result... and sends my response.
 				console.log( "Service resulted, and is an instance?", svcInst );
@@ -1208,7 +1267,7 @@ export class UserServer extends Protocol {
 				ws.send( JSOX.stringify( {op:"request", id:msg.id, ok:false, noUsers:true } ) );
 			else {
 				console.log( "Sending reply to client that we don't have a service yet?" );
-				ws.send( JSOX.stringify( {op:"request", id:msg.id, ok:false, probe:true } ) );
+				ws.send( JSOX.stringify( {op:"request", id:msg.id, ok:false, probe:true, approval:isWaiting( msg.domain, msg.service ) } ) );
 			}
 		}
 	}

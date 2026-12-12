@@ -178,6 +178,45 @@ during development, list them in `config.jsox`:
 profileOrigins: { "localhost": [ "example.com" ] }    // or "*" for every domain
 ```
 
+## Letting services in
+
+A service registers with an organization, a domain and a service name.  The first time a new organization
+is named, the registration waits until a user asks for that service; that user then owns the organization,
+the domain and the service, and wears the service's master sash.  Anyone may start an organization.
+
+By default, anything registering into what already exists is let in the same way.  With
+
+``` js
+// config.jsox
+requireApproval: true     // off unless set
+approvalTimeout: 600      // seconds a request waits before it lapses; absent or 0 waits for good
+approvalQuiet: 3600       // seconds a refused or lapsed request is not raised again
+```
+
+it has to be approved by someone who may grant it:
+
+| what is new | who may approve | badge |
+|---|---|---|
+| a domain in an organization | the organization's owner | `grant-domain:<organization>` |
+| a service in a domain | the domain's owner | `grant-service:<domain>` |
+| an instance of a service | the service's owner | `grant-instance` |
+
+- Whoever approves a domain or service becomes its owner.
+- An instance that reconnects with the id it was given (kept in `fs/mySid.jsox` by the package) is not new.
+  The login server's own service, connecting from the same machine, is never held.
+- The badges are made by the login server; a service that declares a badge starting with `grant-` has it
+  ignored.  Every service has `grant-instance`.  A service also carries its domain's and its organization's
+  badge when the user who created it could already grant at that level, and from there they are handed out
+  with the sash editor on the profile page like any other badge - but only by someone who could use the
+  badge themself.
+- A grant badge only counts on a sash of a service inside the domain or organization it names.
+
+A request shows on the profile page (`/profile/`) of everyone who may settle it, under "Waiting for your
+approval", with Approve and Refuse.  Pages that are open are told when it arrives and again when someone
+settles it, the service goes away, or it lapses.  A refused or lapsed registration stays connected and
+waiting, without asking again until `approvalQuiet` has passed (a held instance also has to register again).  A user who asks for a service that is
+waiting gets `approval:true` in the failed reply.
+
 ## Sign-in providers
 
 ``` js

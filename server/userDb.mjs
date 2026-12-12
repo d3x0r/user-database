@@ -392,6 +392,9 @@ class UserDb extends Events {
 		//console.log( "GET (registration?) service:", ws.connection.remoteAddress, service.description );
 		const org = await Organization.get( service.org );
 		if( !org ) return defer(0);
+		// a domain nobody has made yet waits for a user, like a new organization does
+		// ( getDomain would try to make it here, with nobody to make it for )
+		if( !org.domains.find( ( d )=>d && d.name === service.domain ) && !( await l.domains.get( service.domain ) ) ) return defer(1);
 		const dmn = await org.getDomain( service.domain );
 		if( !dmn ) return defer(1);
 		

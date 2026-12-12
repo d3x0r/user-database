@@ -158,6 +158,18 @@ export class Profile extends Popup {
 				} else console.log( "profile result without a request:", msg );
 				break;
 			}
+			case "approval": {
+				// a registration arrived that this account may let in
+				const a = msg.request;
+				profileState.refresh();
+				profileState.emit( "notice", "Approval asked for " + a.service + "@" + a.domain + "." );
+				break;
+			}
+			case "approvalDone":
+				// settled here or by someone else who was asked
+				profileState.refresh();
+				if( msg.by ) profileState.emit( "notice", "A request was " + msg.outcome + " by " + msg.by + "." );
+				break;
 			case "badIdentification":
 				Alert( "The profile service did not accept the login key." );
 				break;

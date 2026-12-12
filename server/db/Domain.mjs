@@ -5,7 +5,29 @@ import {whenLoaded} from "sack.vfs/object-storage"
 import { Organization } from "./Organization.mjs";
 import {Service} from "./Service.mjs"
 import {config} from "../config.mjs"
-import {l,UserDb,StoredObject} from "../userDb.mjs"
+import {l,UserDb,StoredObject,settle} from "../userDb.mjs"
+import {mayGrant, requestApproval, admit, addressOf} from "../approvals.mjs"
+
+// A pending registration that `user` asking for it is not enough to let in: a new domain
+// in an organization that exists, or a new service in a domain that exists.
+// null when it may go ahead (a new organization, or `user` may grant it).
+async function approvalNeeded( reg, user ) {
+	const org = await l.orgs.get( reg.org );
+	if( !org ) return null;
+	let dom = null;
+	for( let d of org.domains ) {
+		d = await settle( d );
+		if( d && d.domain && !d.name ) d = d.domain;
+		if( d && d.name === reg.domain ) dom = d;
+	}
+	if( !dom ) dom = await l.domains.get( reg.domain );
+	if( !dom ) return ( await mayGrant( user, "domain", { org } ) ) ? null : { kind:"domain", where:{ org } };
+	for( let s of dom.services ) {
+		s = await settle( s );
+		if( s && s.name === reg.service ) return null; // known service coming back
+	}
+	return ( await mayGrant( user, "service", { domain:dom } ) ) ? null : { kind:"service", where:{ domain:dom } };
+}
 
 
 export class StoredDomain extends StoredObject {
@@ -33,6 +55,16 @@ export async function createInitialDomain(domain,service, user) {
 		const reg = regPending.msg;
 		if( reg.domain === domain ) {
 			if( reg.service === service ) {
+				if( config.requireApproval ) {
+					const need = await approvalNeeded( reg, user );
+					if( need ) {
+						// stays pending; whoever may grant it is asked, and approving runs this again as them
+						requestApproval( regPending
+							, { kind:need.kind, org:reg.org, domain, service, description:reg.description, address:addressOf( regPending.ws ), ws:regPending.ws }
+							, { may:( u )=>mayGrant( u, need.kind, need.where ), approve:( u )=>createInitialDomain( domain, service, u ) } );
+						continue;
+					}
+				}
 				const org = (await Organization.get( reg.org, user )) || (await Organization.new( reg.org, user ));
 				console.log( "Got org...")
 				const dom = await org.getDomain( domain, user );
@@ -56,8 +88,10 @@ export async function createInitialDomain(domain,service, user) {
 				dom.services.push( newSrvc );
 				dom.store();			
 				
-				const badges = newSrvc.makeBadges( reg.badges, user );
+				// waited for: the creator must be wearing the master sash before anyone looks for their sash
+				const badges = await newSrvc.makeBadges( reg.badges, user );
 				
+				admit( regPending.ws ); // the first instance comes in with the service
 				const inst = newSrvc.addInstance( regPending.ws );
 
 				// resolve the registration
