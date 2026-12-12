@@ -10,6 +10,7 @@ import { profileState } from "./profile.js"
 export class ProfileContent {
 	#root = null;
 	#el = {};
+	#passwordless = false;
 	#onProfile = null;
 	#onDisconnect = null;
 	#assigning = {}; // "service@domain" -> display name currently open in the assignment view
@@ -21,7 +22,8 @@ export class ProfileContent {
 		this.#el = {
 			displayName: q( "displayName" ), saveName: q( "saveName" )
 			, account: q( "account" ), created: q( "created" ), emailState: q( "emailState" )
-			, sashes: q( "sashes" )
+			, sashes: q( "sashes" ), sashSection: q( "sashSection" )
+			, services: q( "services" )
 			, manage: q( "manage" )
 			, passwordSection: q( "passwordSection" )
 			, currentPassword: q( "currentPassword" ), newPassword: q( "newPassword" ), newPassword2: q( "newPassword2" ), savePassword: q( "savePassword" )
@@ -67,12 +69,14 @@ export class ProfileContent {
 
 	render( data ) {
 		const el = this.#el;
-		if( el.status.textContent === "Loading profile..." ) this.status( "" );
+		// a profile arriving means the service is connected: neither of these is still true
+		if( el.status.textContent === "Loading profile..." || el.status.textContent === "Disconnected from the profile service." ) this.status( "" );
 		el.displayName.value = data.name || "";
 		el.account.textContent = data.guest ? "(guest)" : ( data.account || "" );
 		el.created.textContent = data.created ? new Date( data.created ).toLocaleString() : "";
 		el.emailState.textContent = data.guest ? "none" : ( data.hasEmail ? "on file" : "none on file" );
 		el.toggleEmail.querySelector( ".buttonInner" ).textContent = data.hasEmail ? "Change" : "Add";
+		this.renderProviders( data );
 
 		el.sashes.textContent = "";
 		if( !data.sashes || !data.sashes.length ) {
@@ -103,10 +107,15 @@ export class ProfileContent {
 			seenService.add( key );
 			managed.push( s );
 		}
-		this.renderManagement( managed );
+		// embedded in one site's page: that site's details, name and password; the sashes
+		// and their management stay on the login server's own profile page
+		const only = profileState.opts && profileState.opts.domain;
+		this.renderManagement( only ? [] : managed );
+		el.sashSection.style.display = only ? "none" : "";
 
 		// guests and remote identities can look but not change anything
 		const editable = data.editable && !data.guest;
+		this.renderServices( ( data.services || [] ).filter( ( s )=>!only || s.domain === only ), editable );
 		el.displayName.disabled = !editable;
 		el.saveName.style.display = editable ? "" : "none";
 		el.passwordSection.style.display = editable ? "" : "none";
@@ -115,6 +124,161 @@ export class ProfileContent {
 		// a refresh after a successful change re-renders; leave that result message alone
 		if( !data.editable ) this.status( data.error || "This profile is read-only here; edit it on the login server that holds the account." );
 		else if( data.guest ) this.status( "Guest login: create an account to keep a profile." );
+	}
+
+	// One block per site (domain) that keeps details about this account: an input per field
+	// the site's services declared, and one Save.  A block is only rebuilt when the server's
+	// copy changed (its rev) or its fields did, so saving something else on the page does
+	// not throw away what is being typed here.
+	#serviceBlocks = new Map(); // domain -> { signature, section }
+	renderServices( services, editable ) {
+		const box = this.#el.services;
+		const seen = new Set();
+		for( const svc of services ) {
+			seen.add( svc.domain );
+			const signature = JSON.stringify( [ svc.rev, svc.fields, editable ] );
+			const old = this.#serviceBlocks.get( svc.domain );
+			if( old && old.signature === signature ) continue;
+			const section = this.buildService( svc, editable );
+			if( old ) box.replaceChild( section, old.section ); else box.appendChild( section );
+			this.#serviceBlocks.set( svc.domain, { signature, section } );
+		}
+		for( const [ domain, block ] of this.#serviceBlocks ) if( !seen.has( domain ) ) {
+			block.section.remove();
+			this.#serviceBlocks.delete( domain );
+		}
+	}
+
+	buildService( svc, editable ) {
+		const section = document.createElement( "div" );
+		section.className = "profile-section service-details";
+		const h = document.createElement( "div" );
+		h.className = "profile-label service-title";
+		h.textContent = "Your details for " + svc.domain;
+		section.appendChild( h );
+
+		const readers = []; // field key -> ()=>value, for the fields that can be changed
+		const control = ( field, value, canEdit )=>{
+			let input;
+			if( field.type === "choice" ) {
+				input = document.createElement( "select" );
+				const blank = document.createElement( "option" );
+				blank.value = ""; blank.textContent = "";
+				input.appendChild( blank );
+				for( const o of ( field.options || [] ) ) {
+					const opt = document.createElement( "option" );
+					opt.value = o.value; opt.textContent = o.label;
+					input.appendChild( opt );
+				}
+			} else {
+				input = document.createElement( "input" );
+				input.type = field.type === "phone" ? "tel" : field.type === "email" ? "email" : "text";
+				input.autocomplete = field.type === "phone" ? "tel" : field.type === "email" ? "email" : "off";
+				input.maxLength = field.max || 200;
+				input.className = "loginUsername";
+			}
+			input.value = value === undefined || value === null ? "" : String( value );
+			input.setAttribute( "aria-label", field.label );
+			input.disabled = !canEdit;
+			if( !canEdit ) input.classList.add( "service-readonly" );
+			return input;
+		};
+
+		for( const field of svc.fields ) {
+			const canEdit = editable && field.editable;
+			if( field.type !== "list" ) {
+				const row = document.createElement( "div" );
+				row.className = "profile-row service-row";
+				const label = document.createElement( "span" );
+				label.className = "profile-label";
+				label.textContent = field.label;
+				row.appendChild( label );
+				const input = control( field, svc.data[field.key], canEdit );
+				row.appendChild( input );
+				section.appendChild( row );
+				if( canEdit ) readers.push( [ field.key, ()=>input.value ] );
+			} else {
+				const label = document.createElement( "div" );
+				label.className = "profile-label";
+				label.textContent = field.label;
+				section.appendChild( label );
+				const list = document.createElement( "div" );
+				list.className = "service-list";
+				section.appendChild( list );
+				const rows = [];
+				const addRow = ( values )=>{
+					const row = document.createElement( "div" );
+					row.className = "service-list-row";
+					const inputs = {};
+					for( const sub of field.item ) {
+						const input = inputs[sub.key] = control( sub, values && values[sub.key], canEdit );
+						if( input.tagName === "INPUT" ) input.placeholder = sub.label;
+						else input.firstChild.textContent = "(" + sub.label + ")";
+						row.appendChild( input );
+					}
+					const entry = { row, inputs };
+					rows.push( entry );
+					if( canEdit ) row.appendChild( makeButton( "Remove", ()=>{
+						row.remove();
+						rows.splice( rows.indexOf( entry ), 1 );
+					} ) );
+					list.appendChild( row );
+					return entry;
+				};
+				for( const values of ( svc.data[field.key] instanceof Array ? svc.data[field.key] : [] ) ) addRow( values );
+				if( canEdit ) {
+					const add = makeButton( "Add " + field.label, ()=>{
+						if( rows.length >= ( field.max || 50 ) ) return this.status( field.label + " is full.", true );
+						const entry = addRow( null );
+						entry.inputs[field.item[0].key].focus();
+					} );
+					section.appendChild( add );
+					readers.push( [ field.key, ()=>rows.map( ( entry )=>{
+						const out = {};
+						for( const sub of field.item ) out[sub.key] = entry.inputs[sub.key].value;
+						return out;
+					} ) ] );
+				} else if( !rows.length ) {
+					const none = document.createElement( "div" );
+					none.className = "service-hint";
+					none.textContent = "(none)";
+					list.appendChild( none );
+				}
+			}
+			if( field.hint ) {
+				const hint = document.createElement( "div" );
+				hint.className = "service-hint";
+				hint.textContent = field.hint;
+				section.appendChild( hint );
+			}
+		}
+
+		if( readers.length ) {
+			const row = document.createElement( "div" );
+			row.className = "profile-row";
+			row.appendChild( makeButton( "Save Details", async ()=>{
+				const set = {};
+				for( const [ key, read ] of readers ) set[key] = read();
+				let stale = false;
+				try {
+					await profileState.request( { op:"setServiceData", domain:svc.domain, rev:svc.rev, set } );
+					this.status( "Details saved for " + svc.domain + "." );
+					stale = true; // the rev moved; redraw from the server's copy
+				} catch( err ) {
+					this.status( err.message, true );
+					// refused for what was typed: leave it there to be corrected.  Refused because
+					// the site or another tab changed it first: show theirs.
+					stale = /changed since/.test( err.message );
+				}
+				if( stale ) {
+					const block = this.#serviceBlocks.get( svc.domain );
+					if( block ) block.signature = null; // replaced in place by the next summary
+					profileState.refresh();
+				}
+			} ) );
+			section.appendChild( row );
+		}
+		return section;
 	}
 
 	// One block per service this account manages: the badges the service defines, every
@@ -304,15 +468,82 @@ export class ProfileContent {
 		await this.run( { op:"setName", name }, ( r )=>"Display name saved as " + r.name + "." );
 	}
 
+	// the sign-ins this server offers: add one to the account, or take it off
+	renderProviders( data ) {
+		const q = ( id )=>this.#root.querySelector( "#" + id );
+		const list = data.providers || [];
+		q( "providerSection" ).style.display = list.length ? "" : "none";
+		// an account a provider made has no password yet: the first one needs no "current"
+		this.#passwordless = !!data.passwordless;
+		q( "currentPasswordRow" ).style.display = data.passwordless ? "none" : "";
+		q( "passwordTitle" ).textContent = data.passwordless ? "Set a password" : "Change password";
+		const box = q( "providers" );
+		box.textContent = "";
+		for( const p of list ) {
+			const row = document.createElement( "div" );
+			row.className = "profile-row";
+			const name = document.createElement( "span" );
+			name.className = "profile-label";
+			if( p.icon ) {
+				const icon = document.createElement( "img" );
+				icon.src = p.icon;
+				icon.alt = "";
+				icon.style.cssText = "width:1.2em;height:1.2em;vertical-align:middle;margin-right:0.4em";
+				name.appendChild( icon );
+			}
+			name.appendChild( document.createTextNode( p.label ) );
+			const state = document.createElement( "span" );
+			state.textContent = p.linked ? ( p.as || "added" ) : "not added";
+			const button = document.createElement( "button" );
+			button.className = "button";
+			const inner = document.createElement( "span" );
+			inner.className = "buttonInner";
+			inner.textContent = p.linked ? "Remove" : "Add";
+			button.appendChild( inner );
+			popups.handleButtonEvents( button, ()=>p.linked
+				? this.run( { op:"unlinkProvider", provider:p.id }, p.label + " sign-in removed." )
+				: this.addProvider( p ) );
+			row.append( name, state, button );
+			box.appendChild( row );
+		}
+	}
+
+	// called straight from the click, so the browser lets the sign-in window open
+	async addProvider( p ) {
+		const popup = window.open( "about:blank", "udbSignIn", "popup,width=520,height=700" );
+		if( !popup ) return this.status( "Please allow pop-ups for this page to add a sign-in.", true );
+		try {
+			const start = await profileState.request( { op:"providerStart", provider:p.id } );
+			const code = await new Promise( ( res, rej )=>{
+				const finish = ( err, code )=>{
+					window.removeEventListener( "message", heard );
+					clearInterval( watch );
+					if( err ) rej( new Error( err ) ); else res( code );
+				};
+				const heard = ( evt )=>{
+					const d = evt.data;
+					if( evt.origin !== start.origin || !d || d.op !== "udb-provider" || d.state !== start.state ) return;
+					if( d.code ) finish( null, d.code ); else finish( d.error || "Sign-in was not completed." );
+				};
+				window.addEventListener( "message", heard );
+				const watch = setInterval( ()=>{ if( popup.closed ) setTimeout( ()=>finish( "Sign-in window closed." ), 800 ); }, 500 );
+				popup.location = start.url;
+			} );
+			await this.run( { op:"providerFinish", code }, p.label + " sign-in added." );
+		} catch( err ) { this.status( err.message, true ); }
+		finally { try { popup.close(); } catch( e ) {} }
+	}
+
 	async savePassword() {
 		const el = this.#el;
-		if( !el.currentPassword.value ) return this.status( "Enter your current password.", true );
+		if( !this.#passwordless && !el.currentPassword.value ) return this.status( "Enter your current password.", true );
 		if( !el.newPassword.value ) return this.status( "Enter a new password.", true );
 		if( el.newPassword.value !== el.newPassword2.value ) return this.status( "New passwords do not match.", true );
 		try {
 			await profileState.request( { op:"setPassword"
 				, current: SaltyRNG.id( el.currentPassword.value )
 				, password: SaltyRNG.id( el.newPassword.value ) } );
+			profileState.refresh();
 			el.currentPassword.value = el.newPassword.value = el.newPassword2.value = "";
 			this.status( "Password changed." );
 		} catch( err ) { this.status( err.message, true ); }

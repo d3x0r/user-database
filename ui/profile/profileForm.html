@@ -13,7 +13,10 @@
 	</div>
 </div>
 
-<div class="profile-section">
+<!-- one block per site that keeps details about this account; filled by profileForm.js -->
+<div id="services"></div>
+
+<div class="profile-section" id="sashSection">
 	<div class="profile-label">Sashes</div>
 	<ul id="sashes"></ul>
 </div>
@@ -21,9 +24,15 @@
 <!-- filled per managed service by profileForm.js; hidden when the account manages nothing -->
 <div id="manage" style="display:none"></div>
 
+<!-- other ways to sign in to this account; hidden when the server offers none -->
+<div class="profile-section" id="providerSection" style="display:none">
+	<div class="profile-label">Sign-in methods</div>
+	<div id="providers"></div>
+</div>
+
 <div class="profile-section" id="passwordSection">
-	<div class="profile-label">Change password</div>
-	<div class="profile-row"><span class="profile-label">Current</span> <input id="currentPassword" class="loginPassword" type="password" autocomplete="current-password"></div>
+	<div class="profile-label" id="passwordTitle">Change password</div>
+	<div class="profile-row" id="currentPasswordRow"><span class="profile-label">Current</span> <input id="currentPassword" class="loginPassword" type="password" autocomplete="current-password"></div>
 	<div class="profile-row"><span class="profile-label">New</span> <input id="newPassword" class="loginPassword" type="password" autocomplete="new-password"></div>
 	<div class="profile-row"><span class="profile-label">Again</span> <input id="newPassword2" class="loginPassword" type="password" autocomplete="new-password"></div>
 	<div class="profile-row"><button id="savePassword" class="button"><span class="buttonInner">Change Password</span></button></div>
@@ -70,12 +79,26 @@
 .assign-row { display: flex; align-items: center; gap: 0.8em; }
 .assign-arrows { display: flex; flex-direction: column; gap: 0.3em; }
 .assign-list { min-width: 12em; }
+.service-title { margin-bottom: 0.3em; font-weight: bold; opacity: 1; }
+.service-row input, .service-row select { flex: 1 1 10em; min-width: 0; }
+.service-list { margin: 0.2em 0 0.4em 0; }
+.service-list-row { display: flex; align-items: center; gap: 0.4em; margin: 0.2em 0; flex-wrap: wrap; }
+.service-list-row input, .service-list-row select { flex: 1 1 8em; min-width: 0; }
+.service-hint { opacity: 0.75; font-size: 0.9em; margin: 0 0 0.2em 0; }
+.service-readonly { opacity: 0.85; }
+/* a phone is one column: labels sit above their inputs */
+@media (max-width: 30em) {
+	.profile-form { min-width: 0; }
+	.profile-row { flex-wrap: wrap; }
+	.profile-label { min-width: 100%; }
+}
 </style>
 
 <script type="module">
 // fillFromURL defines rootId for this script; the form lives in the popup's shadow
 // root, so document.getElementById can't see it -- ask popups for the shadow instead.
-import( "./profileForm.js" ).then( module=>new module.ProfileContent( 
+// the page showing this may be on another host than the login server; profile.js says where it came from
+import( ( window.d3x0r?.profileBase || "./" ) + "profileForm.js" ).then( module=>new module.ProfileContent( 
 	(window.d3x0r?.popups2 || window.d3x0r?.popups)?.getFilledParent( rootId ) ) )
 
 </script>

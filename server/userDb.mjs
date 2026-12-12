@@ -22,6 +22,8 @@ const configObject = {
 	nameId : null,
 	emailId : null,
 	reconnectId : null,
+	serviceDataId : null,
+	identityId : null,
 	clientId : null,
 	orgId : null,
 	domainId : null,
@@ -45,6 +47,8 @@ export const l = {
 	name      : null,
 	email     : null,
 	reconnect : null,
+	serviceData : null, // UID -> ServiceData; what a service keeps against a user
+	identity : null, // "provider:subject" -> User; who a provider's sign-in belongs to
 	clients : null,
 	orgs : null,
 	domains : null,
@@ -126,6 +130,9 @@ async function makeIdentifier(id){
 import {Device} from "./db/Device.mjs"
 export {Device}
 
+import {ServiceData} from "./db/ServiceData.mjs"
+export {ServiceData}
+
 
 async function userActsAs( user, act ) {
 	const active = l.actAs.get( user );
@@ -173,6 +180,7 @@ const encoders = [
 	, { tag:"~SvI", p:ServiceInstance, f:null }
 	, { tag:"~Ssh", p:Sash, f:sashToJSOX  }
 	, { tag:  "~B", p:Badge, f:null  }
+	, { tag: "~SD", p:ServiceData, f:null  }
 ];
 
 const eventMap = {};
@@ -200,6 +208,7 @@ class UserDb extends Events {
 			, { tag:"~SvI", p:ServiceInstance, f:null }
 			, { tag:"~Ssh", p:StoredSash, f:sashFromJSOX  }
 			, { tag:  "~B", p:Badge, f:null  }
+			, { tag: "~SD", p:ServiceData, f:null  }
 	 	] );
 
 		const root = await storage.getRoot();
@@ -231,6 +240,27 @@ class UserDb extends Events {
 			l.domains   = await storage.get( l.ids.domainId );
 			l.domains.caseInsensitive = true;
 
+			// indexes a database from before they existed does not have: add and remember them
+			let added = false;
+			if( l.ids.serviceDataId )
+				l.serviceData = await storage.get( l.ids.serviceDataId );
+			else {
+				l.serviceData = new BloomNHash();
+				l.serviceData.hook( storage );
+				l.ids.serviceDataId = await l.serviceData.store();
+				added = true;
+			}
+			if( l.ids.identityId )
+				l.identity = await storage.get( l.ids.identityId );
+			else {
+				l.identity = new BloomNHash();
+				l.identity.hook( storage );
+				l.ids.identityId = await l.identity.store();
+				added = true;
+			}
+			// an existing file only takes new content as text (an object write just re-stores the folder)
+			if( added ) await file.write( JSOX.stringify( l.ids ) );
+
 		} else {
 			//console.log( "User Db Config ERR:", err );
 			const file = await root.create( "userdb.config.jsox" );
@@ -256,6 +286,10 @@ class UserDb extends Events {
 			l.orgs    = new BloomNHash();
 			l.orgs.caseInsensitive = true;
 			l.orgs.hook( storage );
+			l.serviceData = new BloomNHash();
+			l.serviceData.hook( storage );
+			l.identity = new BloomNHash();
+			l.identity.hook( storage );
 
 			l.ids.clientId    = await l.clients.store();
 			l.ids.accountId   = await l.account.store();
@@ -264,6 +298,8 @@ class UserDb extends Events {
 			l.ids.reconnectId = await l.reconnect.store();
 			l.ids.orgId       = await l.orgs.store();
 			l.ids.domainId    = await l.domains.store();
+			l.ids.serviceDataId = await l.serviceData.store();
+			l.ids.identityId = await l.identity.store();
 			//console.log( "Write?", l.ids );
 			file.write( l.ids );
 		}
@@ -325,6 +361,13 @@ class UserDb extends Events {
 		console.log( "Save Continue - puts reconnect into database: ", id, user );
 		l.reconnect.set( id, user );
 		user.next_login = id;
+		return user.store();
+	}
+	// logging out: the key the browser was holding no longer opens the account
+	static forgetContinue( user ) {
+		if( !user.next_login ) return;
+		l.reconnect.delete( user.next_login );
+		user.next_login = null;
 		return user.store();
 	}
 	static async resume( id ) {

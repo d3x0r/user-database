@@ -11,6 +11,13 @@ const {makeLoginForm} = await ( import( loginEndpoint + "/login/login-form.js" )
 } ) );
 //import {makeLoginForm} from "/node_modules/@d3x0r/popups2/forms/"
 import {JSOX} from "/node_modules/jsox/lib/jsox.mjs"
+// who the login server is as a service (its own service.jsox); the profile service is that one
+const identity = await import( "/internal/identity.js" ).catch( ()=>( { domain:"d3x0r.org", service:"login" } ) );
+
+// where this module was loaded from; a service page on another host embeds the editor
+// from here, so the forms it loads must not be looked for beside that page.
+const here = new URL( ".", import.meta.url ).href;
+( window.d3x0r || ( window.d3x0r = {} ) ).profileBase = here;
 
 
 import {connection,openSocket,Alert} from "../login/webSocketClient.js"
@@ -19,6 +26,7 @@ const l = {
 	login : null, // login form
 	ws :null,     // profile service socket
 	data : null,  // last profile summary from the server
+	opts : {},    // how the editor was opened: { domain } limits it to one site's details
 	pending : new Map(), // request id -> {res,rej}
 	events : {},
 }
@@ -27,6 +35,7 @@ const l = {
 // into the popup's shadow root by fillFromURL, so it reaches this through an import.
 export const profileState = {
 	get data() { return l.data; },
+	get opts() { return l.opts; },
 	get connected() { return !!l.ws; },
 	on( evt, cb ) {
 		( l.events[evt] || ( l.events[evt] = [] ) ).push( cb );
@@ -52,6 +61,9 @@ export const profileState = {
 		if( l.ws ) l.ws.send( JSOX.stringify( { op:"getProfile" } ) );
 	},
 	logout() {
+		// not signed back in by the next page load: drop the resume key, here and on the server
+		localStorage.removeItem( "sack/udb/resume" );
+		if( l.loginSock && l.loginSock.logout ) l.loginSock.logout();
 		if( l.ws ) l.ws.close( 1000, "logout" );
 	},
 };
@@ -61,8 +73,12 @@ import {requestService,firstConnect} from "/node_modules/@d3x0r/user-database-re
 
 export class Profile extends Popup {
 	#sock = null
-	constructor( parent ) {
-		super( "User Profile Manager", parent );
+	// opts.domain: show only that site's details with name and password (the editor embedded
+	//   in a service's own page); without it, everything the account has.
+	// opts.title: caption.
+	constructor( parent, opts ) {
+		super( ( opts && opts.title ) || "User Profile Manager", parent );
+		l.opts = opts || {};
 		this.hide();
 		const this_ = this;
 		// this will ahve to be re-opened...
@@ -70,6 +86,7 @@ export class Profile extends Popup {
 			const socket = openSocket();
 			socket.then( (sock)=>{
 				this_.#sock = sock;
+				l.loginSock = sock;
 				sock.on( "close", (code,reason)=>{
 					login.disconnect();
 					console.log( "disconnect for login socket... probably OK... but will need it next time. ", code, reason);
@@ -85,7 +102,7 @@ export class Profile extends Popup {
 			//console.log( "login form event" );
 			//debugger;
 			login.hide();
-			const info = await connection.request( "d3x0r.org", "login" ).catch( (err)=>{
+			const info = await connection.request( identity.domain, identity.service ).catch( (err)=>{
 				console.log( "login service request failed:", err );
 				return null;
 			} );
@@ -111,9 +128,9 @@ export class Profile extends Popup {
 				login.show();
 			}
 
-		} , { useForm:"/login/loginForm.html"
-		    , useSashForm:"/login/pickSashForm.html"
-		    , sashScript : "/login/pickSashForm.js"
+		} , { useForm: new URL( "../login/loginForm.html", here ).href
+		    , useSashForm: new URL( "../login/pickSashForm.html", here ).href
+		    , sashScript : new URL( "../login/pickSashForm.js", here ).href
 			, ready(root) { // onLoad ?
 				connection.bindControls( login, root );
 
@@ -168,7 +185,7 @@ export class Profile extends Popup {
 		// same ProfileContent is still listening and re-renders from the new summary.
 		if( !this.#filled ) {
 			this.#filled = true;
-			popups.fillFromURL( this, "./profileForm.html" );
+			popups.fillFromURL( this, here + "profileForm.html" );
 		}
 		this.show();
 	}

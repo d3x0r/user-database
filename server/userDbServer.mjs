@@ -24,6 +24,8 @@ import {Protocol} from "sack.vfs/protocol";
 const  { OAuth2Client} = (await import( "google-auth-library" ).catch( ()=>({ OAuth2Client: null })) );
 import {checkEmail} from "./emailValidator.mjs"
 const client = OAuth2Client?new OAuth2Client():null;
+// default web client id; config.google.clientId replaces it
+const GOOGLE_CLIENT_ID = "710795352839-q4n1q1ckih9erp8g3qfnifplc6o5mmre.apps.googleusercontent.com";
 
 import {enableLogin} from "@d3x0r/user-database-remote/enableLogin.mjs";
 
@@ -46,6 +48,9 @@ const JSOX = sack.JSOX;
 import {UserDb,User,Device,UniqueIdentifier,go,l as db,settle} from "./userDb.mjs"
 import {sameService, domainName} from "./db/Service.mjs"
 import {sameSash} from "./db/Sash.mjs"
+import {ServiceData, serviceGetData, serviceSetData, mergeFields, userView, userPatch, domainVisible, originHost} from "./db/ServiceData.mjs"
+import {Providers, callbackPage} from "./providers.mjs"
+const providers = new Providers( config );
 
 const storageDb = sack.DB( process.env.DSN || config.dsn || "maria-udb");
 
@@ -194,9 +199,8 @@ export class UserServer extends Protocol {
 		this.on("connect", (ws,myWS)=>this.connect(myWS) );
 		const this_ = this;
 		// server app is a uexpress instance.
-		this.server.app.get( "/gsi/", (req, res)=>{
-			console.log( "Google Service Sent us a request?", req );
-		});
+		// where a provider sends the sign-in popup back to
+		this.server.app.get( "/auth/callback", (req, res)=>{ providerCallback( req, res ); return true; } );
 		// server.server is the websocket itself
 
 		console.log( "File handler is a protocol level handler... should only add once?" );
@@ -241,8 +245,21 @@ export class UserServer extends Protocol {
 		//const ws = MyWS.ws;
 		const protocol = ws.ws.headers["Sec-WebSocket-Protocol"];
 		let user = null;
+		// the page that opened this socket; decides which domains' details a profile page is shown
+		const pageOrigin = ws.ws.headers["Origin"] || ws.ws.headers["origin"] || "";
+		const pageIsOurs = ( ()=>{ try { return !!pageOrigin && new URL( pageOrigin ).host === ( ws.ws.headers["Host"] || ws.ws.headers["host"] ); } catch( err ) { return false; } } )();
+		const maySee = ( domain )=>domainVisible( domain, pageOrigin, pageIsOurs ? pageOrigin : null, config.profileOrigins );
 		console.log( "Connect:", ws.ws.connection.remoteAddress, "protocol:", protocol )
-		ws.state = new LoginState( ws );
+		// start a provider sign-in for the page on this socket; the reply carries where to send the popup
+		const providerStart = ( id, purpose )=>{
+			const scheme = config.certPath ? "https:" : "http:"; // behind a proxy that adds TLS: set publicUrl
+			const base = config.publicUrl || ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) );
+			if( !pageOrigin ) return { ok:false, message:"Sign-in with a provider needs a web page." };
+			const rec = providers.begin( id, { owner:MyWS.state, origin:pageOrigin, redirect:base.replace( /\/$/, "" ) + "/auth/callback", purpose } );
+			if( !rec ) return { ok:false, message:"That sign-in is not offered here." };
+			rec.ours = pageIsOurs;
+			return { ok:true, url:rec.url, state:rec.state, origin:new URL( rec.redirect ).origin };
+		};		ws.state = new LoginState( ws );
 		if( protocol === "userDatabaseClient" ) {
 			//console.log( "send greeting message, setitng up events" );
 			
@@ -352,11 +369,35 @@ export class UserServer extends Protocol {
 					user.name = name;
 					return reply( { ok:true, name } );
 				}
+				case "providerStart": {
+					if( account.guest ) return reply( { ok:false, error:"Guest accounts cannot add a sign-in." } );
+					const r = providerStart( msg.provider, "link" );
+					return reply( r.ok ? r : { ok:false, error:r.message } );
+				}
+				case "providerFinish": {
+					const rec = providers.take( msg.code, MyWS.state );
+					if( !rec || rec.purpose !== "link" ) return reply( { ok:false, error:"That sign-in was not completed." } );
+					const r = await linkIdentity( account, rec.identity );
+					return reply( r.ok ? { ok:true, provider:rec.identity.provider, label:rec.identity.label } : r );
+				}
+				case "unlinkProvider": {
+					const list = account.identities || [];
+					const mine = list.filter( ( i )=>i.provider === msg.provider );
+					if( !mine.length ) return reply( { ok:false, error:"That sign-in is not on this account." } );
+					if( account.passwordless && mine.length === list.length )
+						return reply( { ok:false, error:"Set a password first, or this account could not be opened again." } );
+					for( const i of mine ) db.identity.delete( identityKey( i ) );
+					account.identities = list.filter( ( i )=>i.provider !== msg.provider );
+					await account.store();
+					return reply( { ok:true } );
+				}
 				case "setPassword": {
 					// client sends SaltyRNG.id() hashes, the same as login/create do
 					if( account.guest ) return reply( { ok:false, error:"Guest accounts have no password." } );
 					if( !msg.password ) return reply( { ok:false, error:"A new password is required." } );
-					if( account.pass !== msg.current ) return reply( { ok:false, error:"Current password does not match." } );
+					// an account a provider sign-in made has a password nobody knows; the first one is set freely
+					if( !account.passwordless && account.pass !== msg.current ) return reply( { ok:false, error:"Current password does not match." } );
+					account.passwordless = false;
 					account.pass = String( msg.password );
 					await account.store();
 					return reply( { ok:true } );
@@ -373,6 +414,19 @@ export class UserServer extends Protocol {
 					await account.store();
 					if( old && old !== account.email ) l.emailIndexDelete( old );
 					return reply( { ok:true } );
+				}
+				case "setServiceData": {
+					// the user changing what a domain's services keep about them
+					if( account.guest ) return reply( { ok:false, error:"Guest accounts keep no details." } );
+					const section = ( await serviceSections( account ) ).find( ( x )=>x.domain === msg.domain );
+					if( !section ) return reply( { ok:false, error:"Nothing is kept for that site here." } );
+					const patch = userPatch( section.allFields, msg );
+					if( patch.error ) return reply( { ok:false, error:patch.error } );
+					const record = await ServiceData.ensure( account, section.domain );
+					const result = await record.apply( patch );
+					if( !result.ok ) return reply( { ok:false, error:result.error, conflict:!!result.conflict } );
+					dataChanged( section.domain, result, null );
+					return reply( { ok:true, domain:section.domain, rev:result.rev } );
 				}
 				case "createSash": {
 					const m = await managedService( account, msg.domain, msg.service );
@@ -449,6 +503,36 @@ export class UserServer extends Protocol {
 			return null;
 		}
 
+		// What the services of each domain keep about this account, for the domains this page
+		// may see: the declared fields and their values.  A domain shows up once the account
+		// wears a sash of one of its services, and one of those services declared fields.
+		async function serviceSections( account ) {
+			const byDomain = new Map();
+			for( let sash of account.sashes ) {
+				sash = await settle( sash );
+				if( sash && sash.sash && !( "badges" in sash ) ) sash = sash.sash;
+				if( !sash ) continue;
+				const service = await settle( sash.service );
+				const domain = service && domainName( service.domain );
+				if( !domain || !maySee( domain ) ) continue;
+				let entry = byDomain.get( domain );
+				if( !entry ) byDomain.set( domain, entry = { domain, services:[], profiles:[] } );
+				if( entry.services.includes( service.name ) ) continue;
+				entry.services.push( service.name );
+				entry.profiles.push( service.profile );
+			}
+			const sections = [];
+			for( const entry of byDomain.values() ) {
+				const allFields = mergeFields( entry.profiles );
+				if( !allFields.length ) continue;
+				const record = await ServiceData.get( ServiceData.uid( account, entry.domain ) );
+				const view = userView( allFields, record ? record.data : {} );
+				if( !view.fields.length ) continue;
+				sections.push( { domain:entry.domain, services:entry.services, allFields, fields:view.fields, data:view.data, rev: record ? record.rev : 0 } );
+			}
+			return sections;
+		}
+
 		// what the profile page gets to show: never the hashes, never the ids
 		async function profileSummary( expected ) {
 			const account = expected.user;
@@ -479,11 +563,23 @@ export class UserServer extends Protocol {
 				}
 				sashes.push( entry );
 			}
+			let services = [];
+			if( account && !account.guest ) try {
+				services = ( await serviceSections( account ) ).map( ( x )=>( { domain:x.domain, services:x.services, fields:x.fields, data:x.data, rev:x.rev } ) );
+			} catch( err ) { console.log( "service details could not be read:", err ); }
 			return { op:"profile"
+				, services
+				, allDomains: pageIsOurs // false: this page only sees its own site's details
 				, name: account ? account.name : expected.name
 				, account: account ? account.account : null
 				, guest: account ? !!account.guest : true
 				, hasEmail: !!( account && account.email )
+				, passwordless: !!( account && account.passwordless )
+				// every sign-in offered here, and which of them already open this account
+				, providers: ( account && !account.guest ) ? providers.list().map( ( p )=>{
+					const mine = ( account.identities || [] ).find( ( i )=>i.provider === p.id );
+					return { id:p.id, label:p.label, icon:p.icon, linked:!!mine, as: mine ? ( mine.email || mine.name || "" ) : "" };
+				} ) : []
 				, created: account ? account.created : null
 				, editable: !!account
 				, sashes };
@@ -538,11 +634,13 @@ export class UserServer extends Protocol {
 			//console.log( 'userLocal message:', msg );
 			if( msg.op === "register" ) {
 				//console.log( "This will be a pending service registration");
-				handleServiceMsg( ws, msg );
+				handleServiceMsg( ws, msg, MyWS.state );
 				//ws.send( methodMsg );
 			} else if( msg.op === "expect" ) {
 				// user connection expected on this connection...
 				UserDb.grant( msg.id, msg.key, msg.addr );
+			} else if( msg.op === "getData" || msg.op === "setData" ) {
+				serviceData( MyWS, msg );
 			} else {
 				console.log( "unhandled client admin/profile message:", msg_ );
 			}
@@ -571,6 +669,9 @@ export class UserServer extends Protocol {
 						doLogin( ws, msg, false );
 				} else if( enable_reconnect && msg.op === "resume" ){
 					resume( ws, msg );
+				} else if( msg.op === "logout" ){
+					if( ws.state.user ) UserDb.forgetContinue( ws.state.user );
+					ws.state.user = null;
 				} else if( msg.op === "device" ){
 					addDevice( ws, msg );
 				} else if( msg.op === "guest" ){
@@ -583,6 +684,12 @@ export class UserServer extends Protocol {
 					doCreate( ws, msg );
 				} else if( msg.op === "pickSash" ){
 					pickedSash( ws, msg );
+				} else if( msg.op === "providers" ){
+					ws.send( JSON.stringify( { op:"providers", id:msg.id, list:providers.list() } ) );
+				} else if( msg.op === "providerStart" ){
+					ws.send( JSON.stringify( Object.assign( { op:"providerStart", id:msg.id }, providerStart( msg.provider, "login" ) ) ) );
+				} else if( msg.op === "providerFinish" ){
+					providerLogin( ws, msg );
 				} else {
 					// this is handled other places...
 					if( msg.op === 'get' ) ;
@@ -709,31 +816,24 @@ export class UserServer extends Protocol {
 		console.log( "user:", google, user );
 		let externalCheckOk = false;
 		if( client && google ) {
-			const reply = await new Promise( (resolve,rej)=>{		
-
-				async function verify() {
-					return client.verifyIdToken({
-						idToken: msg.cred,
-						audience: "710795352839-q4n1q1ckih9erp8g3qfnifplc6o5mmre.apps.googleusercontent.com",  // Specify the WEB_CLIENT_ID of the app that accesses the backend
-						// Or, if multiple clients access the backend:
-						//[WEB_CLIENT_ID_1, WEB_CLIENT_ID_2, WEB_CLIENT_ID_3]
-					}).then( ticket=>{
-						//ticket.name (display name)
-						//ticket.email (account name/email register)
-						const payload = ticket.getPayload();
-						const userid = payload['sub'];
-						// If the request specified a Google Workspace domain:
-						// const domain = payload['hd'];
-						console.log( "Guess userid is sub?", ticket, userid, msg.jwt)
-						if( payload.sub == msg.jwt.sub ) {
-							externalCheckOk = true;
-							return true;
-						}
-					})
-				}
-				verify().then( resolve ).catch(rej);
-			} );
-			console.log( "thing:", reply );
+			// Only what Google signed counts.  The token must be for this application, and it
+			// only opens the account named by the address Google vouches for; what the client
+			// says about itself (msg.jwt, msg.account) is not evidence of anything.
+			try {
+				const ticket = await client.verifyIdToken( {
+					idToken: msg.cred,
+					audience: ( config.google && config.google.clientId ) || GOOGLE_CLIENT_ID,
+				} );
+				const payload = ticket.getPayload();
+				const email = payload && payload.email_verified && payload.email;
+				if( user && email && "string" === typeof user.account
+				  && user.account.toLowerCase() === String( email ).toLowerCase() )
+					externalCheckOk = true;
+				else
+					console.log( "Google sign-in refused: token is not for the requested account" );
+			} catch( err ) {
+				console.log( "Google sign-in refused:", err && err.message || err );
+			}
 		}
 		/*
 		if( user && user.unique !== isClient ) {
@@ -784,6 +884,102 @@ export class UserServer extends Protocol {
 			ws.send( JSON.stringify( {op:"set", value:"resume", key }));
 		}
 
+	}
+
+	const identityKey = ( i )=>i.provider + ":" + i.sub;
+
+	// is the page that asked for a sign-in one of ours, or a site registered here?
+	async function originKnown( rec ) {
+		if( rec.ours ) return true;
+		const host = originHost( rec.origin );
+		if( !host ) return false;
+		try { if( host === new URL( rec.redirect ).hostname ) return true; } catch( err ) {} // same machine, another port
+		if( config.profileOrigins && ( host in config.profileOrigins ) ) return true;
+		const parts = host.split( "." );
+		for( let i = 0; i < parts.length - 1; i++ )
+			if( await db.domains.get( parts.slice( i ).join( "." ) ) ) return true;
+		return false;
+	}
+
+	// GET /auth/callback?state=&code=  - the provider sending the popup back
+	async function providerCallback( req, res ) {
+		const page = ( o )=>{
+			res.writeHead( 200, { "Content-Type":"text/html; charset=utf-8", "Cache-Control":"no-store", "Referrer-Policy":"no-referrer" } );
+			res.end( callbackPage( o ) );
+		};
+		let q = null;
+		// sack parses the query off the address into req.CGI; a plain server leaves it in req.query
+		q = new URLSearchParams( req.CGI && Object.keys( req.CGI ).length ? req.CGI : ( req.query || "" ) );
+		const state = q.get( "state" ) || "";
+		const rec = providers.pending( state );
+		if( !rec ) return page( { origin:"", state, error:"This sign-in has expired; close this window and start again." } );
+		if( !q.get( "code" ) )
+			return page( { origin:rec.origin, state, error: q.get( "error" ) === "access_denied" ? "Sign-in cancelled." : "The sign-in was not completed." } );
+		try {
+			await providers.complete( state, q.get( "code" ) );
+			page( { origin:rec.origin, state, code:rec.code, ask:!( await originKnown( rec ) )
+			      , who:rec.identity.email || rec.identity.name } );
+		} catch( err ) {
+			console.log( "provider sign-in failed:", err && err.message || err );
+			page( { origin:rec.origin, state, error:( err && err.message ) || "The sign-in was not completed." } );
+		}
+	}
+
+	// the recovery-email index holds SaltyRNG.id( address as typed )
+	async function accountByEmail( email ) {
+		for( const e of new Set( [ email, email.toLowerCase() ] ) ) {
+			const u = await settle( await User.getEmail( sack.SaltyRNG.id( e ) ) );
+			if( u ) return u;
+		}
+		return null;
+	}
+
+	async function linkIdentity( account, ident ) {
+		const key = identityKey( ident );
+		const other = await settle( await db.identity.get( key ) );
+		if( other && other !== account ) return { ok:false, error:"That " + ident.label + " sign-in already opens another account." };
+		if( !( account.identities instanceof Array ) ) account.identities = [];
+		if( !account.identities.find( ( i )=>identityKey( i ) === key ) )
+			account.identities.push( { provider:ident.provider, sub:ident.sub, email:ident.email, name:ident.name, linked:new Date() } );
+		await account.store();
+		await db.identity.set( key, account );
+		return { ok:true };
+	}
+
+	// the login form redeeming a finished provider sign-in: open the account it belongs
+	// to, or make one.  It never opens an existing account on the strength of an email
+	// address alone; that account's owner adds the sign-in from their profile.
+	async function providerLogin( ws, msg ) {
+		const fail = ( message )=>ws.send( JSON.stringify( { op:"provider", id:msg.id, success:false, message } ) );
+		const rec = providers.take( msg.code, ws.state );
+		if( !rec || rec.purpose !== "login" ) return fail( "That sign-in was not completed." );
+		const ident = rec.identity;
+		let user = await settle( await db.identity.get( identityKey( ident ) ) );
+		if( !user ) {
+			if( rec.provider.create === false ) return fail( "No account uses that " + ident.label + " sign-in." );
+			const verified = ident.email && ident.emailVerified;
+			if( verified && await accountByEmail( ident.email ) )
+				return fail( "An account already uses that email address. Sign in with its password, then add " + ident.label + " from your profile." );
+			const base = ( ident.name || ( ident.label + " user" ) ).trim().substr( 0, 40 );
+			let name = base;
+			while( await db.name.get( name ) || await db.account.get( name ) ) name = base + " " + ( 1000 + Math.floor( Math.random() * 9000 ) );
+			user = new User();
+			user.account = identityKey( ident );
+			user.name = name;
+			user.email = verified ? sack.SaltyRNG.id( ident.email ) : "";
+			user.pass = sack.Id() + sack.Id(); // matches nothing a client can send; see passwordless
+			user.passwordless = true;
+			user.guest = false;
+			await linkIdentity( user, ident );
+		}
+		ws.state.user = user;
+		if( user.guest ) user.authorize = true;
+		ws.send( JSON.stringify( { op:"provider", id:msg.id, success:true, name:user.name } ) );
+		if( enable_reconnect ) {
+			const key = sack.Id();
+			UserDb.saveContinue( user, key );
+			ws.send( JSON.stringify( { op:"set", value:"resume", key } ) );
+		}
 	}
 
 	function validateUsername( n ) {
@@ -866,6 +1062,7 @@ export class UserServer extends Protocol {
 		this.create = null;
 		this.user = null;
 		this.connected = false;
+		this.service = null; // for a service socket: the Service it registered as
 		this.picking = false;
 		this.waits = {
 			pickSash : null,  // 
@@ -882,7 +1079,42 @@ export class UserServer extends Protocol {
 	}
 
 
-	async function handleServiceMsg( ws, msg ){
+	// A registered service reading or changing what it keeps against one of its users.
+	// The domain comes from the service this socket registered as, never from the message.
+	async function serviceData( ws, msg ) {
+		const service = ws.state.service;
+		const domain = service ? domainName( service.domain ) : null;
+		let reply;
+		try {
+			reply = await ( msg.op === "setData" ? serviceSetData( domain, msg ) : serviceGetData( domain, msg ) );
+		} catch( err ) {
+			console.log( "service data operation failed:", msg.op, err );
+			reply = { op:"data", id:msg.id, ok:false, UID:msg.UID, error:"Operation failed." };
+		}
+		ws.send( JSOX.stringify( reply ) );
+		if( reply.ok && msg.op === "setData" ) dataChanged( domain, reply, ws );
+	}
+
+	// Tell every connected service of a domain (but the one that made the change) that a
+	// user record changed; also used when the user edits it themself.
+	function dataChanged( domain, record, exceptWs ) {
+		const text = JSOX.stringify( { op:"dataChanged", UID:record.UID, rev:record.rev, data:record.data } );
+		for( const state of l.states ) {
+			if( !state.service || state.ws === exceptWs ) continue;
+			if( domainName( state.service.domain ) !== domain ) continue;
+			try { state.ws.send( text ); } catch( err ) { console.log( "dataChanged send failed:", err ); }
+		}
+	}
+	// the fields a service declares it keeps (service.profile.jsox); kept with the service
+	// so the profile editor can draw them when the service is not connected.
+	async function syncProfile( srvc, profile ) {
+		if( !srvc || profile === undefined || profile === false ) return;
+		if( JSOX.stringify( srvc.profile || null ) === JSOX.stringify( profile || null ) ) return;
+		srvc.profile = profile || null;
+		await srvc.store();
+	}
+
+	async function handleServiceMsg( ws, msg, state ){
 		// msg.org is 'org.jsox' from the client
 		// sid is the last SID we assigned.
 		//console.log( "Service message:", msg );
@@ -892,6 +1124,8 @@ export class UserServer extends Protocol {
 			const srvc = await UserDb.getService( ws, msg.svc );
 			//console.log( "Service:", srvc );
 			await srvc.syncBadges( msg.svc && msg.svc.badges );
+			await syncProfile( srvc, msg.svc && msg.svc.profile );
+			if( state ) state.service = srvc;
 			const inst = srvc.getServiceInstance( msg.sid, ws );
 			if( inst ){
 				console.log( "This is connecting the socket to the active instance..." );
@@ -908,7 +1142,7 @@ export class UserServer extends Protocol {
 			console.log( "otherwise find the service (post reg)", msg );
 			// msg has addr:[], iaddr:[], loc:(uid), sid:false, op:register
 			//       , svc:{badges,description,domain,or,service}
-			const svcInst = await  UserDb.getService( ws, msg.svc ).then( async (s)=>{ await s.syncBadges( msg.svc && msg.svc.badges ); return s.addInstance( ws ); } );
+			const svcInst = await  UserDb.getService( ws, msg.svc ).then( async (s)=>{ await s.syncBadges( msg.svc && msg.svc.badges ); await syncProfile( s, msg.svc && msg.svc.profile ); if( state ) state.service = s; return s.addInstance( ws ); } );
 			if( svcInst ) {
 				// register service finally gets a result... and sends my response.
 				console.log( "Service resulted, and is an instance?", svcInst );

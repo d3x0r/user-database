@@ -3,6 +3,7 @@ import {sack} from "sack.vfs"
 import {config} from "../config.mjs"
 import {UserDb,l,StoredObject,settle} from "../userDb.mjs"
 import {sameSash} from "./Sash.mjs"
+import {sameService} from "./Service.mjs"
 
 
 export class User  extends StoredObject{
@@ -16,6 +17,8 @@ export class User  extends StoredObject{
 	next_login = null;
 	devices = [];
 	sashes = []; 
+	identities = []; // {provider, sub, email, name, linked}: provider sign-ins that open this account
+	passwordless = false; // made by a provider sign-in; nobody knows its password until one is set
 	created = new Date();
 	
 	constructor() {
@@ -124,8 +127,10 @@ export class User  extends StoredObject{
 		return removed;
 	}
 
-	async getSash( domain ) {
+	// `target` is the Service being authorized (or, for old callers, a domain name)
+	async getSash( target ) {
 		if( (!config.allowGuestServices) && this.guest ) return { guest:true };
+		const byService = target && "object" === typeof target && ( "serviceId" in target );
 		const badges = {};
 		const found = [];
 		let s = 0;
@@ -137,7 +142,7 @@ export class User  extends StoredObject{
 			if( sash && !( "for" in sash ) && sash.sash ) sash = sash.sash;
 			if( !sash || "function" !== typeof sash.for ) { console.log( "User has an unusable sash entry:", this.sashes[s] ); continue; }
 			this.sashes[s] = sash;
-			if( sash.for( domain ) )
+			if( byService ? sameService( await settle( sash.service ), target ) : sash.for( target ) )
 				found.push(sash);
 		} ;
 		let sash = null;

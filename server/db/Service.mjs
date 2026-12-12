@@ -4,6 +4,7 @@ const JSOX = sack.JSOX;
 import {Badge} from "./Badge.mjs"
 import {Sash} from "./Sash.mjs"
 import {l,StoredObject,settle} from "../userDb.mjs"
+import {ServiceData} from "./ServiceData.mjs"
 
 export class StoredService{
 	srvc = new Service();
@@ -51,9 +52,17 @@ export class ServiceInstance {
 		//console.log( "permissions:", permissions );
 
 		if( forUser ) {
-			const permissions = await forUser.getSash( this.#service.domain );
+			const permissions = await forUser.getSash( this.#service ); // this service only
 			const id = sack.Id();
-			const msg = { op:"expect", id:id, name:forUser.name, sash:permissions, UID: sack.id(forUser.userId+"@"+this.#service.domain) };
+			const scope = domainName( this.#service.domain );
+			if( !scope ) throw new Error( "Cannot authorize a service without a domain name." );
+			// UID is stable for this user within this service domain, without exposing the
+			// database's raw userId to remote services.
+			// what services of this domain keep against this user; made here, so data can only
+			// ever be written for a UID that was really handed out.
+			const kept = await ServiceData.ensure( forUser, scope );
+			const msg = { op:"expect", id:id, name:forUser.name, sash:permissions,
+				UID:kept.UID, rev:kept.rev, data:kept.data };
 			// a service hosted by this same process (profile, admin) can recover the real
 			// User from the UID when its expect handler runs; remote services only get the UID.
 			l.expectedUsers.set( msg.UID, forUser );
@@ -148,6 +157,7 @@ export class Service  extends StoredObject{
 	masterSash = null;
 	defaultSash = null;//new Sash();
 	sashes = []; // sashes defined for this service besides master/default (stored with the service)
+	profile = null; // fields this service keeps against a user (from its service.profile.jsox), for the profile editor
 	instances = []; // allocated service identifiers
 	#free_instances = []; // initially, all istances (by ID)...
 	#unused_instances = []; // free instances that are ServiceInstance...
@@ -462,4 +472,3 @@ export class Service  extends StoredObject{
 		} catch(err) { console.log( "SERVICE FAULT:", err ) }
 	}
 }
-

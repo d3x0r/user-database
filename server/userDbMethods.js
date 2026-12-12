@@ -82,6 +82,57 @@ ws.doGuest = function (user,cred,jwt) {
 	});
 }
 
+// the sign-ins this server offers: [{id,label}]
+// forget the automatic sign-in here and on the server
+ws.logout = function () {
+	localStorage.removeItem( "sack/udb/resume" );
+	ws.send( "{op:logout}" );
+}
+
+ws.providers = function () {
+	return new Promise( (res,rej)=>{
+		const p = {res,rej,id:SaltyRNG.Id()};
+		l.pending.push( p );
+		ws.send( JSON.stringify( { op:"providers", id:p.id } ) );
+	} );
+}
+
+// Sign in through a provider.  Call it straight from the click: the popup has to open
+// in the same turn or the browser blocks it.  No provider script runs in this page;
+// the popup comes back to the login server, which hands this page a one-time code.
+ws.doProvider = function ( provider ) {
+	const popup = window.open( "about:blank", "udbSignIn", "popup,width=520,height=700" );
+	if( !popup ) return Promise.reject( new Error( "Please allow pop-ups for this page to sign in that way." ) );
+	return new Promise( (res,rej)=>{
+		const p = {res,rej,id:SaltyRNG.Id(),popup,done:null};
+		l.pending.push( p );
+		ws.send( JSON.stringify( { op:"providerStart", id:p.id, provider } ) );
+	} ).then( ( arg )=>{
+		connector.on( "login", arg )
+	} );
+}
+
+// wait for the popup to hand back its code; resolves with it
+function providerResult( popup, msg ) {
+	return new Promise( (res,rej)=>{
+		const finish = ( err, code )=>{
+			window.removeEventListener( "message", heard );
+			clearInterval( watch );
+			try { popup.close(); } catch( e ) {}
+			if( err ) rej( err ); else res( code );
+		};
+		const heard = ( evt )=>{
+			const d = evt.data;
+			if( evt.origin !== msg.origin || !d || d.op !== "udb-provider" || d.state !== msg.state ) return;
+			if( d.code ) finish( null, d.code ); else finish( d.error || "Sign-in was not completed." );
+		};
+		window.addEventListener( "message", heard );
+		// closed without an answer; a moment's grace so an answer in flight still lands
+		const watch = setInterval( ()=>{ if( popup.closed ) setTimeout( ()=>finish( "" ), 800 ); }, 500 );
+		popup.location = msg.url;
+	} );
+}
+
 ws.getService = function (domain, service) {
 	//ws.send(
 	return new Promise( (res,rej)=>{
@@ -154,7 +205,10 @@ ws.processMessage = function (ws, msg) {
 			return;
 		}
 		if (msg.success) {
-			pend.res();//Alert(" Login Success" );
+			// what this resolves with reaches the page's login callback, and pages take a
+			// false value as "login failed" (requestService.js), so never resolve empty;
+			// same as resume does.
+			pend.res( msg.name || true );
 		} else if (msg.ban) {
 			pend.rej( "Bannable Offense");
 			Alert("Bannable Offense");
@@ -179,8 +233,8 @@ ws.processMessage = function (ws, msg) {
 		}
 		if (msg.success) {
 			//Alert(" Login Success" );
-			pend.res();
-			localStorage.setItem("sack/udb/deviceId", msg.deviceId);
+			pend.res( true ); // see login: an empty result reads as a failure
+			if( msg.deviceId ) localStorage.setItem("sack/udb/deviceId", msg.deviceId);
 		} else if (msg.ban) {
 			pend.rej( "Bannable Offense" );
 			//Alert("Bannable Offense");
@@ -201,6 +255,31 @@ ws.processMessage = function (ws, msg) {
 		}
 		return true;
 
+	} else if (msg.op === "providers") {
+		const i = l.pending.findIndex( ( p )=>p.id === msg.id );
+		if( i >= 0 ) l.pending.splice( i, 1 )[0].res( msg.list || [] );
+		return true;
+	} else if (msg.op === "providerStart") {
+		const i = l.pending.findIndex( ( p )=>p.id === msg.id );
+		if( i < 0 ) return true;
+		const pend = l.pending[i];
+		const fail = ( why )=>{
+			const j = l.pending.indexOf( pend ); if( j >= 0 ) l.pending.splice( j, 1 );
+			if( why ) Alert( why ); // an empty reason: the person closed the window
+			pend.rej( why );
+		};
+		if( !msg.ok ) { try { pend.popup.close(); } catch( e ) {} fail( msg.message || "That sign-in is not available." ); return true; }
+		providerResult( pend.popup, msg ).then( ( code )=>{
+			ws.send( JSON.stringify( { op:"providerFinish", id:pend.id, code } ) );
+		}, fail );
+		return true;
+	} else if (msg.op === "provider") {
+		const i = l.pending.findIndex( ( p )=>p.id === msg.id );
+		if( i < 0 ) return true;
+		const pend = l.pending.splice( i, 1 )[0];
+		if( msg.success ) pend.res( msg.name || true );
+		else { Alert( msg.message || "Login Failed..." ); pend.rej( msg.message || "Login Failed" ); }
+		return true;
 	} else if (msg.op === "set") {
 		localStorage.setItem( "sack/udb/"+ msg.value, msg.key);
 		return true; // client doesn't care.

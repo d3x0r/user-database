@@ -19,6 +19,8 @@ const disk = sack.Volume();
 // my path is poorly defined here...
 const srvc = disk.exists( configPath + "service.jsox" ) && sack.JSOX.parse( sack.Volume.readAsString( configPath + "service.jsox" ) );
 if( srvc ) srvc.badges = srvc && disk.exists( configPath + "service.badges.jsox" ) && sack.JSOX.parse( sack.Volume.readAsString( configPath + "service.badges.jsox" ) );
+// fields this service keeps against a user; optional
+if( srvc ) srvc.profile = ( disk.exists( configPath + "service.profile.jsox" ) && sack.JSOX.parse( sack.Volume.readAsString( configPath + "service.profile.jsox" ) ) ) || null;
 let mySID = srvc.badges 
 		&& ( ( disk.exists( configPath + "fs/mySid.jsox" ) && sack.Volume.readAsString( configPath + "fs/mySid.jsox" ) )
 		   || ( disk.exists( configPath + "mySid.jsox" ) && sack.Volume.readAsString( configPath + "mySid.jsox" ) ) );
@@ -99,6 +101,26 @@ function registered( socket,msg ) {
 
 const events = {};
 
+// ---- data this service keeps against its users --------------------------------------
+// UID is what the expect message named the user by.  Both resolve with
+// { ok, UID, rev, data } (ok:false carries `error`, and `conflict` when `rev` was stale).
+const dataPending = new Map();
+function dataRequest( msg ) {
+	return new Promise( (res,rej)=>{
+		msg.id = SaltyRNG.Id();
+		const timer = setTimeout( ()=>{ dataPending.delete( msg.id ); rej( new Error( "Login server did not answer " + msg.op ) ); }, 15000 );
+		dataPending.set( msg.id, { res, timer } );
+		socket.send( msg );
+	} );
+}
+socket.getData = function( UID ) { return dataRequest( { op:"getData", UID } ); };
+// patch is { set:{key:value}, unset:[key], rev } ; a plain object of values is taken as `set`
+socket.setData = function( UID, patch ) {
+	patch = patch || {};
+	if( !( "set" in patch ) && !( "unset" in patch ) ) patch = { set:patch };
+	return dataRequest( { op:"setData", UID, set:patch.set, unset:patch.unset, rev:patch.rev } );
+};
+
 socket.processMessage = function( msg ) {
 	//console.trace( "ServiceDbMethods handle message:", msg );
 	if( msg.op === "register" ) {
@@ -115,6 +137,15 @@ socket.processMessage = function( msg ) {
 		socket.send( {op:'expect', id:msg.id
 					, addr:{ addr:srvc.addr, port:srvc.port }
 					, key:on( "expect", msg ) } );
+		return true;
+	} else if( msg.op === "data" ) {
+		const pend = dataPending.get( msg.id );
+		if( pend ) { dataPending.delete( msg.id ); clearTimeout( pend.timer ); pend.res( msg ); }
+		return true;
+	} else if( msg.op === "dataChanged" ) {
+		// the user (or another service of this domain) changed the record
+		on( "dataChanged", msg );
+		socket.on( "dataChanged", msg );
 		return true;
 	} else {
 		console.log( "Unhandled message from login server:", msg );

@@ -139,8 +139,10 @@ const l = {
 		// ready() hook; when both are wired (profile.js) this runs twice on the same
 		// root and the guest/create toggles get two handlers that cancel each other.
 		// Handlers below read l.ws live, so one binding per root is all that's needed.
+		l.formRoot = root;
 		if( root.loginControlsBound ) return;
 		root.loginControlsBound = true;
+		fillProviders();
 
 		const f = root;
 
@@ -348,6 +350,7 @@ function processMessage(ws,msg_) {
 			if (l.loginForm) l.loginForm.connect();
 			// result should trigger normal events in login form to close.
 			p.then( ()=>{
+				fillProviders();
 				return ws.resume().catch( (err)=>{
 					console.log( "login resume failed...", err );
 				});
@@ -403,6 +406,47 @@ function processMessage(ws,msg_) {
 		// this is actually a client event.
 		pickSash(ws, msg.choices);
 	}
+}
+
+// a "Sign in with ..." button for each provider the server offers, in every place the
+// form left for them.  Needs both the form and the socket, whichever arrives last.
+async function fillProviders() {
+	const root = l.formRoot, ws = l.ws;
+	if( !root || !ws || !ws.providers ) return;
+	let list = [];
+	try { list = await ws.providers(); } catch( err ) { return; }
+	for( const box of root.querySelectorAll( ".providers" ) ) {
+		box.textContent = "";
+		for( const p of list ) {
+			const button = document.createElement( "div" );
+			button.className = "button provider-button provider-" + p.id;
+			button.tabIndex = 0;
+			button.style.width = "max-content";
+			const inner = document.createElement( "div" );
+			inner.className = "buttonInner";
+			inner.style.width = "max-content";
+			inner.style.display = "flex";
+			inner.style.alignItems = "center";
+			inner.style.gap = "0.5em";
+			if( p.icon ) {
+				const icon = document.createElement( "img" );
+				icon.src = p.icon;
+				icon.alt = "";
+				icon.className = "provider-icon";
+				icon.style.width = icon.style.height = "1.2em";
+				inner.appendChild( icon );
+			}
+			inner.appendChild( document.createTextNode( "Sign in with " + p.label ) );
+			button.appendChild( inner );
+			// straight from the click, so the browser lets the sign-in window open
+			popups.handleButtonEvents( button, ()=>{
+				if( !l.ws || !l.ws.doProvider ) return;
+				l.ws.doProvider( p.id ).catch( ( err )=>{ if( err && err.message ) Alert( err.message ); } );
+			} );
+			box.appendChild( button );
+		}
+	}
+	if( list.length && l.loginForm && l.loginForm.center ) l.loginForm.center();
 }
 
 async function pickSash(ws, choices) {
