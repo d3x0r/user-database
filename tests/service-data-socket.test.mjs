@@ -74,8 +74,8 @@ async function connectWhenUp( protocol ) {
 
 let n = 0;
 const rid = ()=>"r" + ( ++n );
-function service( sock, domain, name, profile ) {
-	sock.send( { op:"register", sid:null, svc:{ org:"Test Org", domain, service:name, description:"test " + name
+function service( sock, domain, name, profile, org ) {
+	sock.send( { op:"register", sid:null, svc:{ org:org || "Test Org", domain, service:name, description:"test " + name
 		, badges:{ play:{ name:"Play", description:"May play" } }, profile:profile || null } } );
 	// answer every expect the way a real service does, and remember who was expected
 	sock.expected = [];
@@ -114,7 +114,10 @@ try {
 		, { key:"cards", label:"Casino cards", type:"list", item:[
 			  { key:"property", label:"Casino", type:"choice", options:[ { value:"south-point", label:"South Point" }, { value:"rampart", label:"Rampart" } ] }
 			, { key:"number", label:"Player number", type:"text" } ] } ] );
-	service( trellis, "test.example", "trellis" );
+	service( trellis, "test.example", "trellis", [ { key:"vip", label:"VIP", type:"text", scope:"org" }
+		, { key:"memo", label:"Memo", type:"text", scope:"service" } ] );
+	const outsider = await connect( "userDatabaseClient" );
+	service( outsider, "far.example", "elsewhere", null, "Other Org" );
 	service( stranger, "other.example", "thing", [ { key:"nick", label:"Nickname", type:"text" } ] );
 
 	const login = await connect( "login" );
@@ -167,6 +170,35 @@ try {
 		assert.equal( ( await ask( promo, { op:"getData", UID } ) ).data.first, "Pat" );
 	} );
 
+	await test( "a service keeps data of its own that the domain's other services do not see", async ()=>{
+		assert.deepEqual( promo.expected[0].levels, { org:{ rev:0, data:{} }, service:{ rev:0, data:{} } }, "expect carries the other two levels" );
+		const w = await ask( promo, { op:"setData", UID, scope:"service", set:{ seen:"12" } } );
+		assert.equal( w.ok, true, w.error ); assert.equal( w.scope, "service" ); assert.equal( w.UID, UID, "still named by the UID the service knows" );
+		assert.equal( ( await ask( promo, { op:"getData", UID, scope:"service" } ) ).data.seen, "12" );
+		assert.deepEqual( ( await ask( trellis, { op:"getData", UID, scope:"service" } ) ).data, {}, "trellis has its own, empty" );
+		assert.equal( "seen" in ( await ask( promo, { op:"getData", UID } ) ).data, false, "the domain's record is untouched" );
+		assert.equal( ( await ask( promo, { op:"getData", UID, scope:"galaxy" } ) ).ok, false );
+	} );
+
+	await test( "data kept for the organization is shared across its domains, and with no other organization", async ()=>{
+		const theirs = stranger.expected[0].UID; // same organization, another domain
+		const heard = stranger.next( ( m )=>m.op === "dataChanged" && m.scope === "org" );
+		const w = await ask( promo, { op:"setData", UID, scope:"org", set:{ member:"0077" } } );
+		assert.equal( w.ok, true, w.error ); assert.equal( w.scope, "org" );
+		const msg = await heard;
+		assert.equal( msg.UID, theirs, "each domain is told by the UID it knows" );
+		assert.equal( msg.data.member, "0077" );
+		assert.equal( ( await ask( stranger, { op:"getData", UID:theirs, scope:"org" } ) ).data.member, "0077" );
+		assert.equal( ( await ask( stranger, { op:"getData", UID, scope:"org" } ) ).ok, false, "but not by another domain's UID" );
+		assert.equal( "member" in ( await ask( promo, { op:"getData", UID } ) ).data, false );
+		assert.equal( ( await request( login, "far.example", "elsewhere" ) ).ok, true );
+		const far = outsider.expected[0];
+		assert.deepEqual( far.levels.org, { rev:0, data:{} }, "another organization starts empty" );
+		assert.deepEqual( ( await ask( outsider, { op:"getData", UID:far.UID, scope:"org" } ) ).data, {} );
+		assert.equal( ( await request( login, "test.example", "trellis" ) ).ok, true );
+		assert.equal( trellis.expected[ trellis.expected.length - 1 ].levels.org.data.member, "0077", "a later expect carries it" );
+	} );
+
 	await test( "a socket that never registered a service is refused", async ()=>{
 		const r = await ask( unregistered, { op:"getData", UID } );
 		assert.equal( r.ok, false );
@@ -194,7 +226,7 @@ try {
 		assert.equal( p.name, "Pat Player" );
 		assert.deepEqual( p.services.map( ( x )=>x.domain ), [ "test.example" ], "other.example is not shown to this page" );
 		const site = p.services[0];
-		assert.deepEqual( site.fields.map( ( f )=>f.key ), [ "first", "phone", "tier", "cards" ] );
+		assert.deepEqual( site.fields.map( ( f )=>f.key ), [ "first", "phone", "tier", "cards", "vip", "memo" ] );
 		assert.equal( site.data.first, "Pat" );
 		assert.equal( site.data.tier, "gold" );
 		assert.equal( "notes" in site.data, false );
@@ -220,6 +252,20 @@ try {
 			assert.equal( ( await profileAsk( { op:"setServiceData", domain:"test.example", set } ) ).ok, false, JSOX.stringify( set ) );
 		assert.equal( ( await profileAsk( { op:"setServiceData", domain:"other.example", set:{ nick:"x" } } ) ).ok, false );
 		assert.equal( ( await ask( promo, { op:"getData", UID } ) ).data.tier, "gold" );
+	} );
+
+	await test( "a field declared for the organization or for one service is saved at that level", async ()=>{
+		const heard = stranger.next( ( m )=>m.op === "dataChanged" && m.scope === "org" );
+		const r = await profileAsk( { op:"setServiceData", domain:"test.example", set:{ vip:"yes", memo:"left side", last:undefined, first:"Patricia" } } );
+		assert.equal( r.ok, true, r.error );
+		assert.equal( ( await heard ).data.vip, "yes", "the organization's other domain hears it" );
+		assert.equal( ( await ask( trellis, { op:"getData", UID, scope:"service" } ) ).data.memo, "left side", "kept for the service that declared it" );
+		assert.equal( "memo" in ( await ask( promo, { op:"getData", UID, scope:"service" } ) ).data, false );
+		const plain = ( await ask( promo, { op:"getData", UID } ) ).data;
+		assert.equal( "vip" in plain || "memo" in plain, false, "neither went into the domain's record" );
+		assert.equal( ( await ask( promo, { op:"getData", UID, scope:"org" } ) ).data.member, "0077", "what the service kept there is still there" );
+		const site = ( await summary() ).services[0];
+		assert.equal( site.data.vip, "yes" ); assert.equal( site.data.memo, "left side" );
 	} );
 
 	await test( "bad values and a stale copy are refused", async ()=>{

@@ -3,7 +3,8 @@
 
 This is a federated user login service.
 
-TBD - hooks to other login providers (github/google/etc...)
+Other sign-in providers (Google, Microsoft, Yahoo, Facebook, or anything that speaks OpenID Connect) are
+switched on in `config.jsox`; see [Sign-in providers](#sign-in-providers).
 
 User information is stored as opaquely as possible.  The User's Display name is visible, but then it's meant to be
 visible to everyone anyway.  The users account name is kept in a non-reversible hash, same with the users email, and password.
@@ -87,6 +88,123 @@ allows such managment interfaces to work... this is an In-Dev feature, with not 
 
 All of the above information is kept in clear text in storage, and by usage.  This is all meant to be public information anyway,
 although it's not nessecarily immdiately obvious, like Badges an Sashes.
+
+## Service Data
+
+A service can keep information against a user: a name to print, a phone number to send a code to, a
+casino card number.  Unlike the account (whose account name, email and password are hashes), this is
+kept readable, because the service has to use it.
+
+A service never learns the account's own id.  When a user is sent to a service, the service is told to
+expect them by a `UID` which is the same for every service of one domain and different in every other
+domain; that `UID` is how the service names the user from then on.
+
+There are three levels, each a separate record:
+
+| level | `scope` | who shares it |
+|---|---|---|
+| domain | `"domain"` (the default) | every service of the domain |
+| organization | `"org"` | every service of every domain of the organization |
+| service | `"service"` | that one service only (all of its instances) |
+
+A service asks for a level by name, always with the `UID` it was given.  It can only reach the record of
+its own domain, its own organization and itself; the organization and service a request is for come
+from how the service registered, never from the request.
+
+``` js
+import {UserDbRemote} from "@d3x0r/user-database-remote"
+
+UserDbRemote.on( "expect", ( msg )=>{
+	// msg.UID                          who this is, to this domain
+	// msg.rev, msg.data                the domain's record
+	// msg.levels.org.data              the organization's record
+	// msg.levels.service.data          this service's own record
+} );
+
+const r = await UserDbRemote.getData( UID );                 // { ok, UID, scope, rev, data }
+await UserDbRemote.setData( UID, { first:"Pat" } );           // plain values are set
+await UserDbRemote.setData( UID, { set:{ tier:"gold" }, unset:[ "old" ], rev:r.rev } );
+await UserDbRemote.setData( UID, { member:"0077" }, "org" );  // shared across the organization
+await UserDbRemote.setData( UID, { seen:"12" }, "service" );  // this service's own
+
+// someone else changed a record this service shares (another service, or the user)
+UserDbRemote.on( "dataChanged", ( msg )=>{ /* msg.UID, msg.scope, msg.rev, msg.data */ } );
+```
+
+- Values are whatever JSOX can store; a record is limited to 16384 characters.
+- `rev` counts changes.  Passing the `rev` that was read makes the write fail with `conflict:true` (and the
+  current record) if someone else changed it in between; leave it out to just write.
+- `ok:false` carries `error`.  A `UID` from another domain gets the same answer as one that does not exist.
+- A change to the organization's record is announced to each domain's services by the `UID` that domain knows.
+
+### What the user sees and edits
+
+A service lists the fields a user may see in `service.profile.jsox`, beside its `service.jsox`.  The login
+server's profile page (`/profile/`) draws them, one section per domain, and checks what the user enters.
+
+``` js
+[ { key:"first", label:"First name", type:"text" }
+, { key:"phone", label:"Mobile phone", type:"phone", hint:"Used to send you a code." }
+, { key:"tier",  label:"Status", type:"text", editable:false }     // shown, only a service may change it
+, { key:"notes", label:"Staff notes", type:"text", hidden:true }   // never sent to the user
+, { key:"member", label:"Member number", type:"text", scope:"org" }      // kept for the whole organization
+, { key:"memo",  label:"Seat preference", type:"text", scope:"service" } // kept for this service alone
+, { key:"cards", label:"Casino card", type:"list", item:[
+      { key:"property", label:"Casino", type:"choice", options:[ { value:"south-point", label:"South Point" } ] }
+    , { key:"number", label:"Player number", type:"text" } ] }
+]
+```
+
+- `type` is `text`, `phone`, `email`, `choice` or `list` (rows of the fields in `item`).  What the user enters
+  is stored as text, so a card number keeps its leading zeros.
+- `max` bounds a text's length (default 200) or a list's rows (default 50).
+- `scope` says which record holds the value; without it, the domain's.
+- The fields of a domain's services are shown together; when two declare the same `key`, the first one's
+  definition is used.
+- A service may store keys it never declares.  The user neither sees nor changes those.
+
+A service can put the same editor in its own page, limited to its own domain:
+
+``` js
+import { openProfile } from "/internal/profile.js";   // served by @d3x0r/user-database-remote
+const editor = await openProfile( document.body );    // editor.show() / editor.hide()
+```
+
+A page only gets the domains its own host belongs to (a page on `play.example.com` sees `example.com`);
+the login server's own page sees all of them.  For hosts whose name does not say, such as `localhost`
+during development, list them in `config.jsox`:
+
+``` js
+profileOrigins: { "localhost": [ "example.com" ] }    // or "*" for every domain
+```
+
+## Sign-in providers
+
+``` js
+// config.jsox
+providers: {
+    google:    { clientId:"...", clientSecret:"..." }
+  , microsoft: { clientId:"...", clientSecret:"...", enabled:false }  // configured, not offered
+  , yahoo:     { clientId:"...", clientSecret:"...", create:false }   // only accounts that already added it
+  , facebook:  { clientId:"...", clientSecret:"..." }
+  // anything else that speaks OpenID Connect
+  , works:     { label:"Works account", icon:"https://.../mark.svg"
+               , authorize:"https://.../authorize", token:"https://.../token", issuer:"https://..."
+               , clientId:"...", clientSecret:"..." }
+}
+```
+
+A provider is offered when it has a `clientId` and is not `enabled:false`; the login form then shows a
+"Sign in with ..." button for it.  Register `<this server>/auth/callback` with each provider as the
+redirect address, and set `publicUrl` in `config.jsox` when the server is reached through a proxy that
+adds TLS.
+
+- The first sign-in makes an account; later ones open the same account.
+- If the provider's verified email already belongs to an account, the sign-in is refused: the owner signs
+  in with their password and adds the provider under "Sign-in methods" on the profile page.
+- An account a provider made has no password until one is set on the profile page.
+- A page that is not the login server's own, on its host, or on a registered domain is asked to confirm
+  before it is signed in.
 
 ## Example code below
 

@@ -48,9 +48,15 @@ const JSOX = sack.JSOX;
 import {UserDb,User,Device,UniqueIdentifier,go,l as db,settle} from "./userDb.mjs"
 import {sameService, domainName} from "./db/Service.mjs"
 import {sameSash} from "./db/Sash.mjs"
-import {ServiceData, serviceGetData, serviceSetData, mergeFields, userView, userPatch, domainVisible, originHost} from "./db/ServiceData.mjs"
+import {ServiceData, serviceGetData, serviceSetData, mergeFields, splitPatch, userView, userPatch, domainVisible, originHost} from "./db/ServiceData.mjs"
 import {Providers, callbackPage} from "./providers.mjs"
 const providers = new Providers( config );
+
+// the name of the organization a service belongs to
+function orgName( service ) {
+	const org = service && service.domain && service.domain.org;
+	return ( org && org.name ) || null;
+}
 
 const storageDb = sack.DB( process.env.DSN || config.dsn || "maria-udb");
 
@@ -422,11 +428,19 @@ export class UserServer extends Protocol {
 					if( !section ) return reply( { ok:false, error:"Nothing is kept for that site here." } );
 					const patch = userPatch( section.allFields, msg );
 					if( patch.error ) return reply( { ok:false, error:patch.error } );
-					const record = await ServiceData.ensure( account, section.domain );
-					const result = await record.apply( patch );
-					if( !result.ok ) return reply( { ok:false, error:result.error, conflict:!!result.conflict } );
-					dataChanged( section.domain, result, null );
-					return reply( { ok:true, domain:section.domain, rev:result.rev } );
+					// each field's value goes to the record of its own level
+					let rev = section.rev;
+					for( const part of splitPatch( section.allFields, patch ) ) {
+						const asker = { domain:section.domain, org:section.org, service:part.service };
+						const base = await ServiceData.ensure( account, section.domain, asker );
+						const record = await base.level( part.scope, asker );
+						if( !record ) return reply( { ok:false, error:"Nothing is kept at that level for this site." } );
+						const result = await record.apply( part );
+						if( !result.ok ) return reply( { ok:false, error:result.error, conflict:!!result.conflict } );
+						if( part.scope === "domain" ) rev = result.rev;
+						dataChanged( asker, part.scope, base.UID, record, null );
+					}
+					return reply( { ok:true, domain:section.domain, rev } );
 				}
 				case "createSash": {
 					const m = await managedService( account, msg.domain, msg.service );
@@ -516,19 +530,25 @@ export class UserServer extends Protocol {
 				const domain = service && domainName( service.domain );
 				if( !domain || !maySee( domain ) ) continue;
 				let entry = byDomain.get( domain );
-				if( !entry ) byDomain.set( domain, entry = { domain, services:[], profiles:[] } );
+				if( !entry ) byDomain.set( domain, entry = { domain, org:orgName( service ), services:[], profiles:[] } );
 				if( entry.services.includes( service.name ) ) continue;
 				entry.services.push( service.name );
 				entry.profiles.push( service.profile );
 			}
 			const sections = [];
 			for( const entry of byDomain.values() ) {
-				const allFields = mergeFields( entry.profiles );
+				const allFields = mergeFields( entry.profiles, entry.services );
 				if( !allFields.length ) continue;
 				const record = await ServiceData.get( ServiceData.uid( account, entry.domain ) );
-				const view = userView( allFields, record ? record.data : {} );
+				// one set of values for the page, each read from the record of its field's level
+				const values = {};
+				for( const field of allFields ) {
+					const from = record && await record.level( field.scope, { domain:entry.domain, org:entry.org, service:field.service } );
+					if( from && field.key in from.data ) values[field.key] = from.data[field.key];
+				}
+				const view = userView( allFields, values );
 				if( !view.fields.length ) continue;
-				sections.push( { domain:entry.domain, services:entry.services, allFields, fields:view.fields, data:view.data, rev: record ? record.rev : 0 } );
+				sections.push( { domain:entry.domain, org:entry.org, services:entry.services, allFields, fields:view.fields, data:view.data, rev: record ? record.rev : 0 } );
 			}
 			return sections;
 		}
@@ -1080,29 +1100,45 @@ export class UserServer extends Protocol {
 
 
 	// A registered service reading or changing what it keeps against one of its users.
-	// The domain comes from the service this socket registered as, never from the message.
+	// Who is asking comes from the service this socket registered as, never from the message.
+	// msg.scope picks the level: the domain's record (default), the organization's, or this
+	// service's own.
 	async function serviceData( ws, msg ) {
 		const service = ws.state.service;
-		const domain = service ? domainName( service.domain ) : null;
+		const asker = service ? { domain:domainName( service.domain ), org:orgName( service ), service:service.name } : null;
 		let reply;
 		try {
-			reply = await ( msg.op === "setData" ? serviceSetData( domain, msg ) : serviceGetData( domain, msg ) );
+			reply = await ( msg.op === "setData" ? serviceSetData( asker, msg ) : serviceGetData( asker, msg ) );
 		} catch( err ) {
 			console.log( "service data operation failed:", msg.op, err );
 			reply = { op:"data", id:msg.id, ok:false, UID:msg.UID, error:"Operation failed." };
 		}
+		const record = reply.record;
+		delete reply.record;
 		ws.send( JSOX.stringify( reply ) );
-		if( reply.ok && msg.op === "setData" ) dataChanged( domain, reply, ws );
+		if( reply.ok && msg.op === "setData" ) dataChanged( asker, reply.scope, msg.UID, record, ws );
 	}
 
-	// Tell every connected service of a domain (but the one that made the change) that a
-	// user record changed; also used when the user edits it themself.
-	function dataChanged( domain, record, exceptWs ) {
-		const text = JSOX.stringify( { op:"dataChanged", UID:record.UID, rev:record.rev, data:record.data } );
+	// Tell the connected services that share a record (but the one that made the change)
+	// that it changed; also used when the user edits it themself.  A domain's record goes
+	// to that domain's services, a service's own to that service's other instances, and an
+	// organization's to every service of the organization - each named the user by the UID
+	// its own domain knows, since that differs from one domain to the next.
+	function dataChanged( asker, scope, UID, record, exceptWs ) {
 		for( const state of l.states ) {
 			if( !state.service || state.ws === exceptWs ) continue;
-			if( domainName( state.service.domain ) !== domain ) continue;
-			try { state.ws.send( text ); } catch( err ) { console.log( "dataChanged send failed:", err ); }
+			const domain = domainName( state.service.domain );
+			let as = UID;
+			if( scope === "org" ) {
+				if( !asker.org || orgName( state.service ) !== asker.org ) continue;
+				as = record.links && record.links.domains && record.links.domains[domain];
+				if( !as ) continue; // that domain has never been handed this user
+			} else {
+				if( domain !== asker.domain ) continue;
+				if( scope === "service" && state.service.name !== asker.service ) continue;
+			}
+			try { state.ws.send( JSOX.stringify( { op:"dataChanged", UID:as, scope, rev:record.rev, data:record.data } ) ); }
+			catch( err ) { console.log( "dataChanged send failed:", err ); }
 		}
 	}
 	// the fields a service declares it keeps (service.profile.jsox); kept with the service

@@ -60,9 +60,15 @@ export class ServiceInstance {
 			// database's raw userId to remote services.
 			// what services of this domain keep against this user; made here, so data can only
 			// ever be written for a UID that was really handed out.
-			const kept = await ServiceData.ensure( forUser, scope );
+			const org = this.#service.domain && this.#service.domain.org;
+			const asker = { domain:scope, org:( org && org.name ) || null, service:this.#service.name };
+			const kept = await ServiceData.ensure( forUser, scope, asker );
+			// the same user at the other two levels: the whole organization's, and this service's own
+			const orgKept = await kept.level( "org", asker ), mine = await kept.level( "service", asker );
 			const msg = { op:"expect", id:id, name:forUser.name, sash:permissions,
-				UID:kept.UID, rev:kept.rev, data:kept.data };
+				UID:kept.UID, rev:kept.rev, data:kept.data,
+				levels:{ org: orgKept ? { rev:orgKept.rev, data:orgKept.data } : null
+				       , service: mine ? { rev:mine.rev, data:mine.data } : null } };
 			// a service hosted by this same process (profile, admin) can recover the real
 			// User from the UID when its expect handler runs; remote services only get the UID.
 			l.expectedUsers.set( msg.UID, forUser );

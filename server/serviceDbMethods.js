@@ -113,12 +113,14 @@ function dataRequest( msg ) {
 		socket.send( msg );
 	} );
 }
-socket.getData = function( UID ) { return dataRequest( { op:"getData", UID } ); };
+// scope is the level: "domain" (default; shared by the domain's services), "org" (shared by
+// the whole organization) or "service" (this service's own).  The answer carries it back.
+socket.getData = function( UID, scope ) { return dataRequest( { op:"getData", UID, scope } ); };
 // patch is { set:{key:value}, unset:[key], rev } ; a plain object of values is taken as `set`
-socket.setData = function( UID, patch ) {
+socket.setData = function( UID, patch, scope ) {
 	patch = patch || {};
 	if( !( "set" in patch ) && !( "unset" in patch ) ) patch = { set:patch };
-	return dataRequest( { op:"setData", UID, set:patch.set, unset:patch.unset, rev:patch.rev } );
+	return dataRequest( { op:"setData", UID, scope, set:patch.set, unset:patch.unset, rev:patch.rev } );
 };
 
 socket.processMessage = function( msg ) {

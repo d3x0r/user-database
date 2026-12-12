@@ -126,6 +126,21 @@ if( !phase2 ) {
 		assert.ok( userPatch( fields, {} ).error );
 	} );
 
+	await test( "the organization's and a service's own records hang off the domain record", async ()=>{
+		const who = { org:"Sideplayr", service:"promo" };
+		const base = await ServiceData.ensure( user, "sideplayr.com", who );
+		assert.equal( base.UID, UID, "the same domain record" );
+		assert.equal( base.rev, 3, "making the other levels does not count as a change" );
+		const w = await serviceSetData( Object.assign( { domain:"sideplayr.com" }, who ), { UID, scope:"org", set:{ member:"0077" } } );
+		assert.equal( w.ok, true, w.error );
+		await serviceSetData( Object.assign( { domain:"sideplayr.com" }, who ), { UID, scope:"service", set:{ seen:"3" } } );
+		const other = await ServiceData.ensure( user, "other.example", { org:"Sideplayr", service:"promo" } );
+		assert.equal( ( await serviceGetData( { domain:"other.example", org:"Sideplayr", service:"promo" }, { UID:other.UID, scope:"org" } ) ).data.member, "0077", "one record for the organization" );
+		assert.deepEqual( ( await serviceGetData( { domain:"other.example", org:"Sideplayr", service:"promo" }, { UID:other.UID, scope:"service" } ) ).data, {}, "a same-named service of another domain has its own" );
+		assert.equal( ( await serviceGetData( { domain:"sideplayr.com", org:"Somebody Else", service:"promo" }, { UID, scope:"org" } ) ).ok, false, "a service of another organization is refused" );
+		assert.equal( ( await serviceGetData( "sideplayr.com", { UID:base.links.org } ) ).ok, false, "the organization record's own key is not a UID" );
+	} );
+
 	await test( "the record survives a restart (second process, same file)", async ()=>{
 		// give the store a moment to finish its writes before another process opens the file
 		await new Promise( ( res )=>setTimeout( res, 500 ) );
@@ -144,6 +159,9 @@ if( !phase2 ) {
 	assert.equal( g.rev, 3 );
 	assert.equal( g.data.first, "Patricia" );
 	assert.strictEqual( g.data.cards[0].number, "000123450" );
+	const who = { domain:"sideplayr.com", org:"Sideplayr", service:"promo" };
+	assert.equal( ( await serviceGetData( who, { UID, scope:"org" } ) ).data.member, "0077", "the organization's record after reload" );
+	assert.equal( ( await serviceGetData( who, { UID, scope:"service" } ) ).data.seen, "3", "the service's own record after reload" );
 	const user = await UserDb.getUser( "pat-account" );
 	assert.ok( user, "account found after reload" );
 	assert.equal( ( await ServiceData.ensure( user, "sideplayr.com" ) ).rev, 3, "ensure finds the stored record, does not replace it" );
