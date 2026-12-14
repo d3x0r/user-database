@@ -305,6 +305,69 @@ try {
 		await new Promise( ( r )=>setTimeout( r, 300 ) );
 		assert.ok( changed && changed.UID === UID && !( "phone" in changed.data ), "heard the other service's change" );
 	} );
+
+	await test( "merging a second account brings in what services kept for it, under ids the services can follow", async ()=>{
+		// a second account, which used promo (as the first did) and a site the first never has
+		const solo = await connect( "userDatabaseClient" );
+		service( solo, "solo.example", "solo", null, "Solo Org" );
+		await new Promise( ( r )=>setTimeout( r, 300 ) );
+		const second = await connect( "login" );
+		const id2 = rid();
+		second.send( { op:"create", id:id2, account:"sam-account", password:"hash-of-sam", user:"Sam Second", email:"hash-of-sam-email" } );
+		assert.equal( ( await second.next( ( m )=>m.op === "create" && m.id === id2 ) ).success, true );
+		const seen = promo.expected.length;
+		assert.equal( ( await request( second, "test.example", "promo" ) ).ok, true );
+		const UID2 = promo.expected[seen].UID;
+		assert.notEqual( UID2, UID );
+		await ask( promo, { op:"setData", UID:UID2, set:{ first:"Samuel", nick:"Sam" } } );
+		assert.equal( ( await request( second, "solo.example", "solo" ) ).ok, true );
+		const soloUID = solo.expected[0].UID;
+		await ask( solo, { op:"setData", UID:soloUID, set:{ seat:"12" } } );
+
+		// the first account shows it holds the second, and merges it in
+		assert.equal( ( await profileAsk( { op:"mergeStart", account:"sam-account", password:"wrong" } ) ).ok, false );
+		assert.equal( ( await profileAsk( { op:"mergeAccount" } ) ).ok, false, "nothing is merged without proof" );
+		const offered = await profileAsk( { op:"mergeStart", account:"sam-account", password:"hash-of-sam" } );
+		assert.equal( offered.ok, true, offered.error );
+		assert.equal( offered.other, "Sam Second" );
+		const heard = promo.next( ( m )=>m.op === "userMerged" );
+		const merged = await profileAsk( { op:"mergeAccount" } );
+		assert.equal( merged.ok, true, merged.error );
+		const note = await heard;
+		assert.equal( note.from, UID2, "the site's services are told which id became which" );
+		assert.equal( note.to, UID );
+
+		// both ids reach one record; what the surviving account already had wins
+		const a = await ask( promo, { op:"getData", UID } ), b = await ask( promo, { op:"getData", UID:UID2 } );
+		assert.equal( a.data.first, "Patricia" );
+		assert.equal( a.data.nick, "Sam" );
+		assert.deepEqual( b.data, a.data );
+		assert.equal( b.UID, UID2, "the answer names the user the way the service asked" );
+
+		// a site only the merged account used keeps the id it knew
+		const before = solo.expected.length;
+		assert.equal( ( await request( login, "solo.example", "solo" ) ).ok, true );
+		assert.equal( solo.expected[before].UID, soloUID );
+		assert.equal( solo.expected[before].data.seat, "12" );
+		assert.equal( "was" in solo.expected[before], false );
+
+		// later arrivals name the old id, for a service that was not connected when it happened
+		const at = promo.expected.length;
+		assert.equal( ( await request( login, "test.example", "promo" ) ).ok, true );
+		assert.equal( promo.expected[at].UID, UID );
+		assert.deepEqual( promo.expected[at].was, [ UID2 ] );
+
+		// the merged account's name and password now open the surviving account
+		const again = await connect( "login" );
+		const lid = rid();
+		again.send( { op:"login", id:lid, account:"sam-account", password:"hash-of-sam" } );
+		assert.equal( ( await again.next( ( m )=>m.op === "login" && m.id === lid ) ).success, true );
+		const at2 = promo.expected.length;
+		assert.equal( ( await request( again, "test.example", "promo" ) ).ok, true );
+		assert.equal( promo.expected[at2].UID, UID );
+		assert.equal( promo.expected[at2].name, "Pat Player" );
+		assert.equal( ( await profileAsk( { op:"mergeStart", account:"sam-account", password:"hash-of-sam" } ) ).ok, false, "it cannot be merged again" );
+	} );
 } catch( err ) {
 	failed++;
 	console.log( "FAIL - setup\n", err, "\n---- server log tail ----\n" + serverLog.slice( -3000 ) );

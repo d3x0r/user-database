@@ -258,6 +258,10 @@ browsers instead of the address it dialled.  With neither set the field is left 
 `@d3x0r/user-database-remote`: `UserDbRemote.publicUrls` (the list or null), `UserDbRemote.tower` (the
 address dialled) and `UserDbRemote.loginUrls` (the list, or else the dialled address as http).
 
+- The browser remembers the address each provider last signed it in with (`sack/udb/hints` in local
+  storage) and sends it with the next sign-in, so someone with several accounts at a provider is not
+  asked which every time.  Logging out forgets it; adding a sign-in from the profile page never sends
+  it.  `hint:false` on a provider turns it off.
 - The first sign-in makes an account; later ones open the same account.
 - If the provider's verified email already belongs to an account, the sign-in is refused: the owner signs
   in with their password and adds the provider under "Sign-in methods" on the profile page.
@@ -267,6 +271,36 @@ address dialled) and `UserDbRemote.loginUrls` (the list, or else the dialled add
 
 ![login form with some providers example](assets/login-form.png)
 
+
+## Merging accounts
+
+Someone who signed in once with Google and once with a password has two accounts.  From the profile
+page of the one they want to keep, adding a sign-in that already opens another account offers to merge
+that account in; the popup they just completed is the proof that it is theirs.  (The profile socket
+also takes `{ op:"mergeStart", account, password }` to name the other account by its name and
+password; either way nothing happens until `{ op:"mergeAccount" }` follows within five minutes.)
+
+The account they are signed in to survives.  It cannot be undone.
+
+- **Sign-ins**: the other account's providers, and its account name and password, now open the
+  surviving account.
+- **Sashes**: the surviving account wears the other's sashes too.  One that grants nothing its own
+  sash for that service does not already grant is dropped; otherwise it has two for the service and is
+  asked which to wear, as anyone with two is.
+- **What it started**: an organization, domain or service the other account started is the surviving
+  account's to approve.
+- **Service data** is brought in one domain at a time, when the merge happens for every service the
+  account holds a sash for, and otherwise the first time the account is next seen in a domain:
+  - only the merged account had used the domain: the surviving account takes over that record *and
+    its UID*, so the domain's services see the same user as before;
+  - both had: the surviving account's UID stays, the other record's values fill in what its record
+    lacks (the same for the organization's and each service's own record), and the old UID keeps
+    working for `getData` / `setData`.
+
+A service cannot have its own tables fixed for it, so it is told: connected services of the domain get
+`{ op:"userMerged", from:<old UID>, to:<UID> }`, and from then on every `expect` for that user
+carries `was:[ <old UID>, ... ]`, so a service that was not connected can move its rows the next time
+the user arrives.
 
 ## Example code below
 

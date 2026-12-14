@@ -161,7 +161,8 @@ export class Providers {
 
 	// owner: whatever asked (a socket's state); only it can redeem the result.
 	// origin: the page that asked; the only place the result is handed to.
-	begin( id, { owner, origin, redirect, purpose } ) {
+	// hint: the address the person used last time, so the provider need not ask which account
+	begin( id, { owner, origin, redirect, purpose, hint } ) {
 		const p = this.get( id );
 		if( !p ) return null;
 		this.#sweep();
@@ -178,6 +179,7 @@ export class Providers {
 			q.set( "code_challenge_method", "S256" );
 		}
 		if( p.prompt ) q.set( "prompt", p.prompt );
+		if( "string" === typeof hint && hint.length < 255 && /^[^\s@]+@[^\s@]+$/.test( hint ) && p.hint !== false ) q.set( "login_hint", hint );
 		rec.url = p.authorize + ( p.authorize.includes( "?" ) ? "&" : "?" ) + q.toString();
 		return rec;
 	}

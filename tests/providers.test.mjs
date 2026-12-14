@@ -260,6 +260,17 @@ try {
 		assert.equal( gone.success, false, "after logout the key opens nothing" );
 	} );
 
+	await test( "the address that signed in comes back as a hint, and is passed to the provider when the page sends it", async ()=>{
+		const s = await connect( "login", own );
+		const { start, reply } = await signIn( s );
+		assert.equal( reply.hint, "ann@example.test" );
+		assert.equal( new URL( start.url ).searchParams.has( "login_hint" ), false, "nothing is hinted unless the page says so" );
+		const hinted = await s.ask( { op:"providerStart", provider:"fake", hint:"ann@example.test" } );
+		assert.equal( new URL( hinted.url ).searchParams.get( "login_hint" ), "ann@example.test" );
+		const junk = await s.ask( { op:"providerStart", provider:"fake", hint:"not an address" } );
+		assert.equal( new URL( junk.url ).searchParams.has( "login_hint" ), false );
+	} );
+
 	await test( "the same person signing in again gets the same account", async ()=>{
 		const second = await connect( "login", own );
 		const { reply } = await signIn( second );
@@ -408,6 +419,24 @@ try {
 		provider.forged = false;
 		assert.equal( bad.reply, null );
 		assert.ok( bad.end.msg.error, "a token signed by someone else opens nothing" );
+	} );
+
+	await test( "adding a sign-in that has an account of its own offers to merge that account in", async ()=>{
+		// the profile open here is Ann's; Cy's account was made by the "open" provider above
+		provider.who = { sub:"3003", email:"cy@example.test", email_verified:true, name:"Cy Example" };
+		const r = await link( "open" );
+		assert.equal( r.ok, false );
+		assert.equal( r.merge, true, "it is offered, not done" );
+		assert.equal( r.other, "Cy Example" );
+		assert.equal( ( await summary() ).providers.find( ( p )=>p.id === "open" ).linked, false );
+		const merged = await profileAsk( { op:"mergeAccount" } );
+		assert.equal( merged.ok, true, merged.error );
+		assert.equal( ( await profileAsk( { op:"mergeAccount" } ) ).ok, false, "the offer is spent" );
+		assert.deepEqual( ( await summary() ).providers.find( ( p )=>p.id === "open" ), { id:"open", label:"Open", icon:null, linked:true, as:"cy@example.test" } );
+		const s = await connect( "login", own );
+		const { reply } = await signIn( s, "open" );
+		assert.equal( reply.success, true );
+		assert.equal( reply.name, annName, "Cy's sign-in now opens Ann's account" );
 	} );
 
 	await test( "the accounts and their sign-ins survive a look from a fresh password login", async ()=>{

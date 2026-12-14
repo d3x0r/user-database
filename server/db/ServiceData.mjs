@@ -35,6 +35,10 @@ export class ServiceData extends StoredObject {
 	// domain record: { org:<key of the org record>, service:{ <service name>:<key> } }
 	// org record:    { domains:{ <domain name>:<that domain's UID for this user> } }
 	links = null;
+	// after two accounts were merged: this record was folded into that one (reads and writes
+	// follow it), and the ids that now lead to this record
+	mergedInto = null;
+	aliases = null;
 
 	constructor() {
 		super( l.storage );
@@ -42,26 +46,38 @@ export class ServiceData extends StoredObject {
 
 	// the id a service of `domain` knows `user` by
 	static uid( user, domain ) {
-		return sack.SaltyRNG.id( user.userId + "@" + domain );
+		return ( user.keys && user.keys[domain] ) || sack.SaltyRNG.id( user.userId + "@" + domain );
 	}
 
-	static async get( UID ) {
+	// the record stored under exactly this id
+	static async raw( UID ) {
 		if( !UID || "string" !== typeof UID ) return null;
 		return ( await l.serviceData.get( UID ) ) || null;
 	}
+
+	// the record this id leads to: an id from before a merge leads to the record it was folded into
+	static async get( UID ) {
+		let record = await ServiceData.raw( UID );
+		for( let n = 0; record && record.mergedInto && n < 8; n++ ) record = await ServiceData.raw( record.mergedInto );
+		return record;
+	}
+
+	// set by the server: ( domain, from, to ) when a domain's record for a user was folded into another
+	static onMerged = null;
 
 	// Called when a user is authorized into a service: records may only be written for a
 	// UID that was really issued, so a service cannot fill the store with invented keys.
 	// where: { org:<organization name>, service:<service name> } also makes the records
 	// of those levels, and ties them to the domain record.
 	static async ensure( user, domain, where ) {
+		await absorb( user, domain, where );
 		const UID = ServiceData.uid( user, domain );
 		const record = ( await ServiceData.get( UID ) ) || ( await make( UID, "domain", domain, null ) );
 		if( !where ) return record;
 		let changed = false;
 		if( !record.links ) { record.links = { org:null, service:{} }; changed = true; }
 		if( where.org && !record.links.org ) {
-			const key = sack.SaltyRNG.id( user.userId + "@org:" + where.org );
+			const key = ( user.keys && user.keys["org:" + where.org] ) || sack.SaltyRNG.id( user.userId + "@org:" + where.org );
 			const org = ( await ServiceData.get( key ) ) || ( await make( key, "org", null, where.org ) );
 			if( !org.links ) org.links = { domains:{} };
 			if( org.links.domains[domain] !== UID ) { org.links.domains[domain] = UID; await org.store(); }
@@ -122,6 +138,70 @@ export class ServiceData extends StoredObject {
 		this.updated = new Date();
 		await this.store();
 		return Object.assign( { ok:true }, this.summary() );
+	}
+}
+
+// ---- accounts that were merged ------------------------------------------------------
+// What an absorbed account kept is brought in one domain (and one organization) at a time,
+// the first time the surviving account is seen there:
+//   only the absorbed account had a record -> the survivor uses that record and its id from
+//     now on (user.keys), so the services of that domain see no change at all;
+//   both had one -> the absorbed record is folded into the survivor's (values the survivor
+//     already has win), its id keeps working as an alias, and the domain's services are told.
+async function fold( into, from ) {
+	into.data = Object.assign( {}, from.data, into.data );
+	into.rev++;
+	into.updated = new Date();
+	into.aliases = [ ...( into.aliases || [] ), from.UID, ...( from.aliases || [] ) ];
+	from.mergedInto = into.UID;
+	await from.store();
+	await into.store();
+}
+
+async function foldLevel( mine, theirs, scope ) {
+	if( scope === "org" ) {
+		mine.links = { domains:Object.assign( {}, theirs.links && theirs.links.domains, mine.links && mine.links.domains ) };
+	} else {
+		if( !mine.links ) mine.links = { org:null, service:{} };
+		const a = mine.links, b = theirs.links;
+		if( b ) {
+			if( !a.org && b.org ) a.org = b.org;
+			for( const name in ( b.service || {} ) ) {
+				if( !a.service[name] ) { a.service[name] = b.service[name]; continue; }
+				const ra = await ServiceData.raw( a.service[name] ), rb = await ServiceData.raw( b.service[name] );
+				if( ra && rb && ra !== rb && !rb.mergedInto ) await fold( ra, rb );
+			}
+		}
+	}
+	await fold( mine, theirs );
+}
+
+async function absorb( user, domain, where ) {
+	const list = user.absorbed;
+	if( !( list instanceof Array ) || !list.length ) return;
+	if( !user.keys ) user.keys = {};
+	if( !user.folded ) user.folded = {};
+	const steps = [ { name:domain, scope:"domain", keyOf:( id )=>id + "@" + domain } ];
+	if( where && where.org ) steps.push( { name:"org:" + where.org, scope:"org", keyOf:( id )=>id + "@org:" + where.org } );
+	const told = [];
+	let changed = false;
+	for( const step of steps ) {
+		for( let n = user.folded[step.name] || 0; n < list.length; n++ ) {
+			const was = list[n];
+			const theirs = await ServiceData.raw( ( was.keys && was.keys[step.name] ) || sack.SaltyRNG.id( step.keyOf( was.userId ) ) );
+			if( !theirs || theirs.mergedInto ) continue;
+			const mine = await ServiceData.raw( user.keys[step.name] || sack.SaltyRNG.id( step.keyOf( user.userId ) ) );
+			if( !mine ) user.keys[step.name] = theirs.UID;
+			else if( mine !== theirs && !mine.mergedInto ) {
+				await foldLevel( mine, theirs, step.scope );
+				if( step.scope === "domain" ) told.push( { from:theirs.UID, to:mine.UID } );
+			}
+		}
+		if( user.folded[step.name] !== list.length ) { user.folded[step.name] = list.length; changed = true; }
+	}
+	if( changed ) await user.store();
+	if( ServiceData.onMerged ) for( const t of told ) {
+		try { ServiceData.onMerged( domain, t.from, t.to ); } catch( err ) { console.log( "merge notice failed:", err ); }
 	}
 }
 

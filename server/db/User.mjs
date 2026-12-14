@@ -20,6 +20,12 @@ export class User  extends StoredObject{
 	sashes = []; 
 	identities = []; // {provider, sub, email, name, linked}: provider sign-ins that open this account
 	passwordless = false; // made by a provider sign-in; nobody knows its password until one is set
+	// ---- merged accounts ----
+	merged = null;   // account name of the one this was merged into; it opens that one and holds nothing itself
+	absorbed = [];   // { userId, keys } of each account merged into this one
+	keys = {};       // service-data records this account uses under an id that is not its own:
+	                 //   { <domain>:UID, "org:<name>":key }  (taken over from an absorbed account)
+	folded = {};     // per domain / "org:<name>": how many of `absorbed` have been looked at
 	created = new Date();
 	
 	constructor() {

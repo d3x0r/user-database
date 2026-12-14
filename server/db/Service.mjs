@@ -72,6 +72,8 @@ export class ServiceInstance {
 				UID:kept.UID, rev:kept.rev, data:kept.data,
 				levels:{ org: orgKept ? { rev:orgKept.rev, data:orgKept.data } : null
 				       , service: mine ? { rev:mine.rev, data:mine.data } : null } };
+			// ids this user was known by here before their accounts were merged
+			if( kept.aliases && kept.aliases.length ) msg.was = kept.aliases;
 			// a service hosted by this same process (profile, admin) can recover the real
 			// User from the UID when its expect handler runs; remote services only get the UID.
 			l.expectedUsers.set( msg.UID, forUser );

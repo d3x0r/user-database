@@ -267,12 +267,14 @@ export class UserServer extends Protocol {
 		const maySee = ( domain )=>domainVisible( domain, pageOrigin, pageIsOurs ? pageOrigin : null, config.profileOrigins );
 		debug( "Connect:", ws.ws.connection.remoteAddress, "protocol:", protocol )
 		// start a provider sign-in for the page on this socket; the reply carries where to send the popup
-		const providerStart = ( id, purpose )=>{
+		// the account this connection was offered to merge into its own, until it says yes
+		let pendingMerge = null;
+		const providerStart = ( id, purpose, hint )=>{
 			const scheme = ( config.certPath || process.env.SSL_PATH ) ? "https:" : "http:"; // behind a proxy that adds TLS: set publicUrl
 			// a page served by this server says how it was reached, scheme included; otherwise go by the certificates
 			const base = ( config.publicUrl && publicAddress( config.publicUrl ) ) || ( pageIsOurs ? pageOrigin : ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) ) );
 			if( !pageOrigin ) return { ok:false, message:"Sign-in with a provider needs a web page." };
-			const rec = providers.begin( id, { owner:MyWS.state, origin:pageOrigin, redirect:base.replace( /\/$/, "" ) + "/auth/callback", purpose } );
+			const rec = providers.begin( id, { owner:MyWS.state, origin:pageOrigin, redirect:base.replace( /\/$/, "" ) + "/auth/callback", purpose, hint } );
 			if( !rec ) return { ok:false, message:"That sign-in is not offered here." };
 			rec.ours = pageIsOurs;
 			return { ok:true, url:rec.url, state:rec.state, origin:new URL( rec.redirect ).origin };
@@ -398,8 +400,34 @@ export class UserServer extends Protocol {
 				case "providerFinish": {
 					const rec = providers.take( msg.code, MyWS.state );
 					if( !rec || rec.purpose !== "link" ) return reply( { ok:false, error:"That sign-in was not completed." } );
+					const holder = await survivor( await settle( await db.identity.get( identityKey( rec.identity ) ) ) );
+					if( holder && holder !== account && holder.userId !== account.userId ) {
+						// they have just signed in to that account too, so it is theirs to merge
+						pendingMerge = { other:holder, ident:rec.identity, expires:Date.now() + 5 * 60 * 1000 };
+						return reply( { ok:false, merge:true, other:holder.name, label:rec.identity.label
+							, error:"That " + rec.identity.label + " sign-in already opens another account (" + holder.name + ")." } );
+					}
 					const r = await linkIdentity( account, rec.identity );
 					return reply( r.ok ? { ok:true, provider:rec.identity.provider, label:rec.identity.label } : r );
+				}
+				case "mergeStart": {
+					// by the other account's name and password
+					if( account.guest ) return reply( { ok:false, error:"Guest accounts cannot be merged." } );
+					const other = await survivor( await settle( await UserDb.getUser( String( msg.account || "" ) ) ) );
+					if( !other || other.guest || other.passwordless || !msg.password || other.pass !== msg.password )
+						return reply( { ok:false, error:"No account matches that name and password." } );
+					if( other === account || other.userId === account.userId ) return reply( { ok:false, error:"That is this account." } );
+					pendingMerge = { other, ident:null, expires:Date.now() + 5 * 60 * 1000 };
+					return reply( { ok:true, merge:true, other:other.name } );
+				}
+				case "mergeAccount": {
+					const p = pendingMerge;
+					pendingMerge = null;
+					if( !p || p.expires < Date.now() ) return reply( { ok:false, error:"Nothing is waiting to be merged; start again." } );
+					const r = await mergeAccounts( account, p.other );
+					if( !r.ok ) return reply( r );
+					if( p.ident ) await linkIdentity( account, p.ident );
+					return reply( { ok:true, merged:p.other.name } );
 				}
 				case "unlinkProvider": {
 					const list = account.identities || [];
@@ -750,7 +778,7 @@ export class UserServer extends Protocol {
 				} else if( msg.op === "providers" ){
 					ws.send( JSON.stringify( { op:"providers", id:msg.id, list:providers.list() } ) );
 				} else if( msg.op === "providerStart" ){
-					ws.send( JSON.stringify( Object.assign( { op:"providerStart", id:msg.id }, providerStart( msg.provider, "login" ) ) ) );
+					ws.send( JSON.stringify( Object.assign( { op:"providerStart", id:msg.id }, providerStart( msg.provider, "login", msg.hint ) ) ) );
 				} else if( msg.op === "providerFinish" ){
 					providerLogin( ws, msg );
 				} else {
@@ -843,7 +871,7 @@ export class UserServer extends Protocol {
 	}
 
 	async function resume( ws, msg ){
-		const user = await UserDb.resume( msg.uid );
+		const user = await survivor( await settle( await UserDb.resume( msg.uid ) ) );
 		if( user ) {
 			// they had the resume key, so password/email/etc are them... 
 			ws.state.user = user;
@@ -919,7 +947,7 @@ export class UserServer extends Protocol {
 			return;
 		}
 		
-		ws.state.user = user;
+		ws.state.user = await survivor( user ); // a merged account's name and password open the one it joined
 		ws.state.user.authorize = true; // not guest
 		ws.state.login = msg;
 		if( enable_device_tracking ) {
@@ -1009,10 +1037,82 @@ export class UserServer extends Protocol {
 		return null;
 	}
 
+	// an account that was merged into another opens that one
+	async function survivor( user ) {
+		for( let n = 0; user && user.merged && n < 8; n++ ) user = await settle( await db.account.get( user.merged ) );
+		return user || null;
+	}
+
+	async function sashTags( sash ) {
+		const tags = [];
+		for( let badge of ( sash.badges || [] ) ) { badge = await settle( badge ); if( badge && badge.tag ) tags.push( badge.tag ); }
+		return tags;
+	}
+
+	// `from` becomes part of `into`.  Its sign-ins and its name and password open `into`; its sashes
+	// are worn by `into` (two for one service: the person is asked which, as always); what it started
+	// is `into`'s to approve; what services kept against it is brought in by ServiceData, a domain
+	// at a time.  It cannot be undone.
+	async function mergeAccounts( into, from ) {
+		if( !into || !from || into === from || into.userId === from.userId ) return { ok:false, error:"That is this account." };
+		if( into.guest || from.guest ) return { ok:false, error:"Guest accounts cannot be merged." };
+		if( from.merged || into.merged ) return { ok:false, error:"That account has already been merged." };
+		if( !( into.identities instanceof Array ) ) into.identities = [];
+		// the index still names `from` for these; survivor() leads on from there
+		for( const i of from.identities || [] )
+			if( !into.identities.find( ( x )=>identityKey( x ) === identityKey( i ) ) ) into.identities.push( i );
+		for( let sash of from.sashes || [] ) {
+			sash = await settle( sash );
+			if( sash && sash.sash && !( "badges" in sash ) ) sash = sash.sash;
+			if( !sash ) continue;
+			// one that grants nothing new for its service is not worth a second hat (and being asked which to wear)
+			const theirs = await sashTags( sash ), service = await settle( sash.service );
+			let covered = false;
+			for( let mine of into.sashes ) {
+				mine = await settle( mine );
+				if( mine && mine.sash && !( "badges" in mine ) ) mine = mine.sash;
+				if( !mine || !sameService( await settle( mine.service ), service ) ) continue;
+				const have = await sashTags( mine );
+				if( theirs.every( ( t )=>have.includes( t ) ) ) { covered = true; break; }
+			}
+			if( !covered ) await into.addSash( sash );
+		}
+		for( const d of from.devices || [] ) into.devices.push( d );
+		into.absorbed = [ ...( into.absorbed || [] ), { userId:from.userId, keys:Object.assign( {}, from.keys ) }, ...( from.absorbed || [] ) ];
+		UserDb.forgetContinue( from );
+		from.identities = [];
+		from.sashes = [];
+		from.devices = [];
+		from.absorbed = [];
+		from.merged = into.account; // by account name: the account index finds it
+		await from.store();
+		await into.store();
+		// bring in what services kept, now, for every service this account can reach
+		for( let sash of into.sashes ) {
+			sash = await settle( sash );
+			if( sash && sash.sash && !( "badges" in sash ) ) sash = sash.sash;
+			const service = sash && await settle( sash.service );
+			const domain = service && domainName( service.domain );
+			if( !domain ) continue;
+			try { await ServiceData.ensure( into, domain, { org:orgName( service ), service:service.name } ); }
+			catch( err ) { console.log( "merge: service data could not be brought in for", domain, err ); }
+		}
+		return { ok:true };
+	}
+
+	// the services of a domain hear that one of the ids they know a user by now leads to another
+	ServiceData.onMerged = ( domain, from, to )=>{
+		for( const state of l.states ) {
+			if( !state.service || domainName( state.service.domain ) !== domain ) continue;
+			try { state.ws.send( JSOX.stringify( { op:"userMerged", from, to } ) ); }
+			catch( err ) { console.log( "userMerged send failed:", err ); }
+		}
+	};
+
 	async function linkIdentity( account, ident ) {
 		const key = identityKey( ident );
-		const other = await settle( await db.identity.get( key ) );
-		if( other && other !== account ) return { ok:false, error:"That " + ident.label + " sign-in already opens another account." };
+		const other = await survivor( await settle( await db.identity.get( key ) ) );
+		if( other && other !== account && other.userId !== account.userId ) return { ok:false, error:"That " + ident.label + " sign-in already opens another account." };
 		if( !( account.identities instanceof Array ) ) account.identities = [];
 		if( !account.identities.find( ( i )=>identityKey( i ) === key ) )
 			account.identities.push( { provider:ident.provider, sub:ident.sub, email:ident.email, name:ident.name, linked:new Date() } );
@@ -1029,7 +1129,7 @@ export class UserServer extends Protocol {
 		const rec = providers.take( msg.code, ws.state );
 		if( !rec || rec.purpose !== "login" ) return fail( "That sign-in was not completed." );
 		const ident = rec.identity;
-		let user = await settle( await db.identity.get( identityKey( ident ) ) );
+		let user = await survivor( await settle( await db.identity.get( identityKey( ident ) ) ) );
 		if( !user ) {
 			if( rec.provider.create === false ) return fail( "No account uses that " + ident.label + " sign-in." );
 			const verified = ident.email && ident.emailVerified;
@@ -1049,7 +1149,8 @@ export class UserServer extends Protocol {
 		}
 		ws.state.user = user;
 		if( user.guest ) user.authorize = true;
-		ws.send( JSON.stringify( { op:"provider", id:msg.id, success:true, name:user.name } ) );
+		// hint: the address that signed in, for this browser to offer the provider next time
+		ws.send( JSON.stringify( { op:"provider", id:msg.id, success:true, name:user.name, hint:ident.email || undefined } ) );
 		if( enable_reconnect ) {
 			const key = sack.Id();
 			UserDb.saveContinue( user, key );

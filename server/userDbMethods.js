@@ -84,8 +84,16 @@ ws.doGuest = function (user,cred,jwt) {
 
 // the sign-ins this server offers: [{id,label}]
 // forget the automatic sign-in here and on the server
+// The address each provider signed this browser in with last: { <provider id>:<address> }.
+// Sent with the next sign-in so the provider goes straight to that account instead of asking
+// which; forgotten on logout, so the next sign-in after that asks again.
+function providerHints() {
+	try { return JSON.parse( localStorage.getItem( "sack/udb/hints" ) ) || {}; } catch( err ) { return {}; }
+}
+
 ws.logout = function () {
 	localStorage.removeItem( "sack/udb/resume" );
+	localStorage.removeItem( "sack/udb/hints" );
 	ws.send( "{op:logout}" );
 }
 
@@ -104,9 +112,9 @@ ws.doProvider = function ( provider ) {
 	const popup = window.open( "about:blank", "udbSignIn", "popup,width=520,height=700" );
 	if( !popup ) return Promise.reject( new Error( "Please allow pop-ups for this page to sign in that way." ) );
 	return new Promise( (res,rej)=>{
-		const p = {res,rej,id:SaltyRNG.Id(),popup,done:null};
+		const p = {res,rej,id:SaltyRNG.Id(),popup,done:null,provider};
 		l.pending.push( p );
-		ws.send( JSON.stringify( { op:"providerStart", id:p.id, provider } ) );
+		ws.send( JSON.stringify( { op:"providerStart", id:p.id, provider, hint:providerHints()[provider] } ) );
 	} ).then( ( arg )=>{
 		connector.on( "login", arg )
 	} );
@@ -277,7 +285,14 @@ ws.processMessage = function (ws, msg) {
 		const i = l.pending.findIndex( ( p )=>p.id === msg.id );
 		if( i < 0 ) return true;
 		const pend = l.pending.splice( i, 1 )[0];
-		if( msg.success ) pend.res( msg.name || true );
+		if( msg.success ) {
+			if( msg.hint && pend.provider ) {
+				const hints = providerHints();
+				hints[pend.provider] = msg.hint;
+				localStorage.setItem( "sack/udb/hints", JSON.stringify( hints ) );
+			}
+			pend.res( msg.name || true );
+		}
 		else { Alert( msg.message || "Login Failed..." ); pend.rej( msg.message || "Login Failed" ); }
 		return true;
 	} else if (msg.op === "set") {

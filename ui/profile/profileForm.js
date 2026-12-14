@@ -561,7 +561,20 @@ export class ProfileContent {
 				const watch = setInterval( ()=>{ if( popup.closed ) setTimeout( ()=>finish( "Sign-in window closed." ), 800 ); }, 500 );
 				popup.location = start.url;
 			} );
-			await this.run( { op:"providerFinish", code }, p.label + " sign-in added." );
+			try {
+				await profileState.request( { op:"providerFinish", code } );
+				this.status( p.label + " sign-in added." );
+				profileState.refresh();
+			} catch( err ) {
+				// that sign-in already has an account of its own: offer to make the two one
+				if( !err.reply || !err.reply.merge ) throw err;
+				try { popup.close(); } catch( e ) {}
+				const other = err.reply.other;
+				if( !window.confirm( "That " + p.label + " sign-in already opens another account (" + other + ").\n\n"
+					+ "Merge it into this one? Its sign-ins, permissions and what sites keep for it move here, and \"" + other + "\" stops being a separate account. This cannot be undone." ) )
+					return this.status( "Not merged; " + p.label + " still opens the other account." );
+				await this.run( { op:"mergeAccount" }, "Accounts merged; " + p.label + " now opens this account." );
+			}
 		} catch( err ) { this.status( err.message, true ); }
 		finally { try { popup.close(); } catch( e ) {} }
 	}

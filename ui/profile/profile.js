@@ -63,6 +63,7 @@ export const profileState = {
 	logout() {
 		// not signed back in by the next page load: drop the resume key, here and on the server
 		localStorage.removeItem( "sack/udb/resume" );
+		localStorage.removeItem( "sack/udb/hints" ); // which provider account signed in here last
 		if( l.loginSock && l.loginSock.logout ) l.loginSock.logout();
 		if( l.ws ) l.ws.close( 1000, "logout" );
 	},
@@ -154,7 +155,7 @@ export class Profile extends Popup {
 				const p = l.pending.get( msg.id );
 				if( p ) {
 					l.pending.delete( msg.id );
-					if( msg.ok ) p.res( msg ); else p.rej( new Error( msg.error || "Request failed" ) );
+					if( msg.ok ) p.res( msg ); else p.rej( Object.assign( new Error( msg.error || "Request failed" ), { reply:msg } ) );
 				} else console.log( "profile result without a request:", msg );
 				break;
 			}

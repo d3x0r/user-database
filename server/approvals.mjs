@@ -38,7 +38,12 @@ const nameOf = ( x )=>( !x ? null : ( "string" === typeof x ) ? x : ( x.name || 
 
 async function sameUser( a, b ) {
 	a = await settle( a ); b = await settle( b );
-	return !!a && !!b && ( a === b || ( !!a.userId && a.userId === b.userId ) );
+	if( !a || !b ) return false;
+	if( a === b ) return true;
+	// an account also answers for every account that was merged into it
+	const ids = ( u )=>[ u.userId, ...( ( u.absorbed instanceof Array ) ? u.absorbed.map( ( e )=>e.userId ) : [] ) ].filter( Boolean );
+	const mine = ids( a );
+	return ids( b ).some( ( id )=>mine.includes( id ) );
 }
 
 // does `user` wear a sash carrying `tag`, on a service that `fits`

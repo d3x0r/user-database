@@ -147,6 +147,12 @@ socket.processMessage = function( msg ) {
 		const pend = dataPending.get( msg.id );
 		if( pend ) { dataPending.delete( msg.id ); clearTimeout( pend.timer ); pend.res( msg ); }
 		return true;
+	} else if( msg.op === "userMerged" ) {
+		// two accounts became one: the user known here as msg.from is now msg.to.
+		// msg.from still works for getData/setData; rows kept under it belong with msg.to.
+		on( "userMerged", msg );
+		socket.on( "userMerged", msg );
+		return true;
 	} else if( msg.op === "dataChanged" ) {
 		// the user (or another service of this domain) changed the record
 		on( "dataChanged", msg );
