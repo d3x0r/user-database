@@ -30,7 +30,7 @@ const GOOGLE_CLIENT_ID = "710795352839-q4n1q1ckih9erp8g3qfnifplc6o5mmre.apps.goo
 import {enableLogin} from "@d3x0r/user-database-remote/enableLogin.mjs";
 
 
-import {config} from "./config.mjs";
+import {config,publicUrls,registerReply} from "./config.mjs";
 
 import {handleRequest as socketHandleRequest} from "@d3x0r/socket-service";
 const withLoader = true;//process.env.SELF_LOADED;
@@ -269,7 +269,7 @@ export class UserServer extends Protocol {
 		// start a provider sign-in for the page on this socket; the reply carries where to send the popup
 		const providerStart = ( id, purpose )=>{
 			const scheme = config.certPath ? "https:" : "http:"; // behind a proxy that adds TLS: set publicUrl
-			const base = config.publicUrl || ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) );
+			const base = ( publicUrls() || [] )[0] || ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) );
 			if( !pageOrigin ) return { ok:false, message:"Sign-in with a provider needs a web page." };
 			const rec = providers.begin( id, { owner:MyWS.state, origin:pageOrigin, redirect:base.replace( /\/$/, "" ) + "/auth/callback", purpose } );
 			if( !rec ) return { ok:false, message:"That sign-in is not offered here." };
@@ -1241,7 +1241,7 @@ export class UserServer extends Protocol {
 			if( svcInst ) {
 				// register service finally gets a result... and sends my response.
 				console.log( "Service resulted, and is an instance?", svcInst );
-				ws.send( JSOX.stringify( { op:"register", ok:true, sid: svcInst.sid } ) );
+				ws.send( JSOX.stringify( registerReply( svcInst.sid ) ) );
 			}else {
 				console.log( "service will always exist or this wouldn't run.");
 			}

@@ -241,6 +241,16 @@ A provider is offered when it has a `clientId` and is not `enabled:false`; the l
 redirect address, and set `publicUrl` in `config.jsox` when the server is reached through a proxy that
 adds TLS.
 
+### Public address
+
+`publicUrl:"https://login.example.com"` in `config.jsox` is where browsers reach this server;
+`publicUrls:[ "https://a.example.com", "https://b.example.com" ]` names more than one public node (the
+first is used for provider redirects).  A service usually dials the server over localhost or a private
+link, so the reply to its `register` carries the list as `publicUrls`, and the service hands those to
+browsers instead of the address it dialled.  With neither set the field is left out.  Through
+`@d3x0r/user-database-remote`: `UserDbRemote.publicUrls` (the list or null), `UserDbRemote.tower` (the
+address dialled) and `UserDbRemote.loginUrls` (the list, or else the dialled address as http).
+
 - The first sign-in makes an account; later ones open the same account.
 - If the provider's verified email already belongs to an account, the sign-in is refused: the owner signs
   in with their password and adds the provider under "Sign-in methods" on the profile page.

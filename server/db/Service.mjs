@@ -5,6 +5,7 @@ import {Badge} from "./Badge.mjs"
 import {Sash} from "./Sash.mjs"
 import {l,StoredObject,settle} from "../userDb.mjs"
 import {ServiceData} from "./ServiceData.mjs"
+import {registerReply} from "../config.mjs"
 import {builtinBadges, declaredBadges} from "../approvals.mjs"
 
 export class StoredService{
@@ -120,7 +121,7 @@ export class ServiceInstance {
 		//console.trace( "---- Finally finish the connection for ws->inst tracking");
 		if( ws.readyState == 1 ) {
 			console.trace( "SEND register here from server once with ok true (in connect(ws))");
-			ws.send( JSOX.stringify( { op:"register", ok:true, sid: this.sid } ) );
+			ws.send( JSOX.stringify( registerReply( this.sid ) ) );
 		}else
 			console.trace( "This is a closed socket, why is it being connected?" );
 		return;

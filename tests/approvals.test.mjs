@@ -222,6 +222,7 @@ try {
 		assert.equal( heard.outcome, "approved" ); assert.equal( heard.by, "Otto Other" );
 		const reg = await second.next( ( m )=>m.op === "register" );
 		assert.equal( reg.ok, true ); assert.ok( reg.sid );
+		assert.equal( "publicUrls" in reg, false, "no public address is configured, so none is told" );
 		sid = reg.sid;
 		second.close( 1000, "restart" );
 		await quietly();

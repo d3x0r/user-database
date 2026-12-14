@@ -86,6 +86,8 @@ srvc.port = opts.port ;
 function registered( socket,msg ) {
 	// record accepted Service ID resulting from registration.
 	if( msg.ok ) {
+		// where browsers reach the login server, when it says; null means "the address I dialled"
+		socket.publicUrls = ( msg.publicUrls instanceof Array && msg.publicUrls.length ) ? msg.publicUrls : null;
 		// srvc result ok?
 		//console.trace( "did I get SID?", msg, disk );
 		if( mySID === msg.sid ){

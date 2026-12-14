@@ -21,7 +21,7 @@ const port = 18600 + ( process.pid % 1000 );
 const work = fs.mkdtempSync( path.join( here, ".tmp-socket-test-" ) );
 fs.mkdirSync( path.join( work, "fs" ) );
 for( const f of [ "service.jsox", "service.badges.jsox" ] ) fs.copyFileSync( path.join( here, "..", f ), path.join( work, f ) );
-fs.writeFileSync( path.join( work, "config.jsox" ), "{ allowGuestServices:false, profileOrigins:{ \"\":[ \"test.example\" ] } }\n" );
+fs.writeFileSync( path.join( work, "config.jsox" ), "{ allowGuestServices:false, profileOrigins:{ \"\":[ \"test.example\" ] }, publicUrls:[ \"https://login-a.test.example\", \"https://login-b.test.example\" ] }\n" );
 
 const server = spawn( process.execPath
 	, [ "--import", import.meta.resolve( "sack.vfs/import" ), path.join( here, "..", "server", "userDbServer.mjs" ) ]
@@ -290,6 +290,10 @@ try {
 		sockets.push( remote );
 		await new Promise( ( r )=>setTimeout( r, 1000 ) ); // let it take its methods and register
 		assert.equal( ( await request( login, "test.example", "remote-svc" ) ).ok, true );
+		// registered now: it was told where browsers reach the login server, and knows which one it dialled
+		assert.deepEqual( UserDbRemote.publicUrls, [ "https://login-a.test.example", "https://login-b.test.example" ] );
+		assert.deepEqual( UserDbRemote.loginUrls, UserDbRemote.publicUrls );
+		assert.equal( UserDbRemote.tower, "ws://localhost:" + port + "/" );
 		assert.equal( expected && expected.UID, UID );
 		const r = await UserDbRemote.getData( UID );
 		assert.equal( r.ok, true ); assert.equal( r.data.first, "Patricia" );
