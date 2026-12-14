@@ -1,4 +1,5 @@
 import {whenLoaded} from "sack.vfs/object-storage"
+import {debug} from "../debug.mjs"
 import {sack} from "sack.vfs"
 const JSOX = sack.JSOX;
 
@@ -60,7 +61,7 @@ export class Organization  extends StoredObject{
 		reg.p = new Promise( (res,rej)=>{
 			reg.res = res; reg.rej=rej;
 		} );
-		console.log( "Adding domain to Org private", reg );
+		debug( "Adding domain to Org private", reg );
 		this.#registrations.push( reg );
 		return reg.p;
 	}
@@ -75,12 +76,12 @@ export class Organization  extends StoredObject{
 			// second one that the index would then hide.
 			const existing = await l.domains.get( name );
 			if( existing ) {
-				console.log( "Domain", name, "already exists under another org; sharing it with", this.name );
+				debug( "Domain", name, "already exists under another org; sharing it with", this.name );
 				this.domains.push( existing );
 				this.store();
 				return existing;
 			}
-			console.log( "Creating domain" );
+			debug( "Creating domain" );
 			const newDomain = new Domain().set( this, name, forUser );
 			this.domains.push( newDomain );
 			await newDomain.store(); // also writes the l.domains name index
@@ -106,7 +107,7 @@ export class Organization  extends StoredObject{
 	static async new( name, forUser ) {
 		if( !(forUser instanceof User ) ) 
 			throw new Error( "Required object User incorrect." + JSOX.stringify(forUser ) );
-		console.log( "Creating Org" );
+		debug( "Creating Org" );
 		const org = new Organization();
 		org.name = name;
 		org.createdBy = forUser;

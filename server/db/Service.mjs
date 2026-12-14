@@ -1,4 +1,5 @@
 import {sack} from "sack.vfs"
+import {debug} from "../debug.mjs"
 const JSOX = sack.JSOX;
 
 import {Badge} from "./Badge.mjs"
@@ -43,7 +44,7 @@ export class ServiceInstance {
 	}
 	async authorize( rid, forUser ) {
 		if( !this.#ws ) {
-			console.trace( "Chose a disconnected instance to try");
+			debug( "Chose a disconnected instance to try");
 			return;
 		}
 
@@ -82,7 +83,7 @@ export class ServiceInstance {
 		}
 	}
 	set( sid ){
-		console.trace( "Set Service Instance SID:", sid);
+		debug( "Set Service Instance SID:", sid);
 		const oldSid = this.sid;
 		this.sid = sid || sack.Id();
 		//console.log( "Setting ID:", oldSid, this.sid );
@@ -92,14 +93,14 @@ export class ServiceInstance {
 	}
 	send(msg) {
 		if( !this.#ws ) {
-			console.trace( "This instance is closed, why using this one?", msg )
+			debug( "This instance is closed, why using this one?", msg )
 			return;
 		}
 		if( "string" !== typeof msg ) msg = JSOX.stringify( msg );
 		//console.trace( "asdf", msg );
 		if( this.#ws.readyState === 1 )
 			this.#ws.send(msg);
-		else console.trace( " tried to send to a closed socket..." );
+		else debug( " tried to send to a closed socket..." );
 	}
 	connect( ws ) {
 		// being allocated/connected in a service so it's not set yet
@@ -115,15 +116,15 @@ export class ServiceInstance {
 		//console.log( "This service instance is now connected this this socket:", ws );
 		this.#ws = ws;
 		this.#ws.on( "close", (a,b)=>{
-			console.trace( "Service... Hope this doesn't steal the close event...", a, b, this.#ws);
+			debug( "Service... Hope this doesn't steal the close event...", a, b, this.#ws);
 			this.#ws = null; // this isntance is no longer presnet
 		})
 		//console.trace( "---- Finally finish the connection for ws->inst tracking");
 		if( ws.readyState == 1 ) {
-			console.trace( "SEND register here from server once with ok true (in connect(ws))");
+			debug( "SEND register here from server once with ok true (in connect(ws))");
 			ws.send( JSOX.stringify( registerReply( this.sid ) ) );
 		}else
-			console.trace( "This is a closed socket, why is it being connected?" );
+			debug( "This is a closed socket, why is it being connected?" );
 		return;
 	}
 
@@ -188,7 +189,7 @@ export class Service  extends StoredObject{
 	set( domain, name, forUser ) {
 		this.#domain = domain;
 		if( name ) {			
-			console.log( "This is creating a new sash; so it is able to set the service : USER?", forUser )
+			debug( "This is creating a new sash; so it is able to set the service : USER?", forUser )
 			this.masterSash = new Sash().set( this, "Master:" +name+"@"+domain.name, true );
 			this.defaultSash = new Sash().set( this, "Default:" +name+"@"+domain.name );
 			this.createdBy = forUser;
@@ -225,7 +226,7 @@ export class Service  extends StoredObject{
 		const i = Math.floor(Math.random()*this.#active_instances.length);
 		if( this.#active_instances.length > i ) {
 			const inst = this.#active_instances[i];
-			console.log( "picking up a authorized instance for user", forUser, inst );
+			debug( "picking up a authorized instance for user", forUser, inst );
 			return inst.authorize( forUser );
 		}
 	}
@@ -233,31 +234,31 @@ export class Service  extends StoredObject{
 	getConnectedInstance( ) {
 		//console.trace( "Okay this has to look at pending, and connected instances");
 		const i = Math.floor(Math.random()*this.#active_instances.length);
-		console.log( "active instances(some aren't active!):", this.#active_instances );
+		debug( "active instances(some aren't active!):", this.#active_instances );
 		if( this.#active_instances.length > i ) {
 			const inst = this.#active_instances[i];
 			//console.log( "Found an active instance to return:", inst );
 			return inst;//.authorize( forUser );
 		}
 		{
-			console.log( "Other instances?", this.#instances, this.#active_instances );
+			debug( "Other instances?", this.#instances, this.#active_instances );
 		}
 	}
 
 	getServiceInstance( sid ) {
 		//console.trace( "Getting instance:", sid );
 		if( !sid ) {
-			console.log( "Just getting any instance.... (overlapped function)")
+			debug( "Just getting any instance.... (overlapped function)")
 			if( !this.#instances.length ) {
-				console.log( "Nothing to choose.... while this is a path we're already live");
+				debug( "Nothing to choose.... while this is a path we're already live");
 			}
 			// return one of the instances of this service.
 			const i = Math.floor(Math.random()*this.#instances.length);
 			const inst = this.#instances[i];
-			console.log( "Probably returned nothing?", inst );
+			debug( "Probably returned nothing?", inst );
 			return inst;
 		} else {
-			console.trace( "this has instances?", this.instances, this.#instances );
+			debug( "this has instances?", this.instances, this.#instances );
 			for( let i = 0; i < this.instances.length; i++ ) {
 			//for( let inst of this.instances ) {
 				const inst = this.instances[i];
@@ -265,7 +266,7 @@ export class Service  extends StoredObject{
 				if( inst === sid ) {
 					//console.log( "Found match?" );
 					if( this.#instances[i]){
-						console.log( "service is already connected, fault");
+						debug( "service is already connected, fault");
 						return this.#instances[i];
 					}else {
 						const inst = new ServiceInstance( );
@@ -274,7 +275,7 @@ export class Service  extends StoredObject{
 						inst.set( sid );//.connect( ws );  connect is handled when this returns...
 						// this.instances already has this.
 						//this.instances.push( inst.sid );
-						console.log( "This is adding an instance to active instances (from free?)");
+						debug( "This is adding an instance to active instances (from free?)");
 						this.#active_instances.push(inst );
 						this.#instances.push( inst );
 						//this.store();
@@ -299,7 +300,7 @@ export class Service  extends StoredObject{
 			inst.service = this;
 			const newinst = this.#free_instances.pop();
 			inst.set( newinst );
-			console.log( "Found a free instance to use for this...", newinst );
+			debug( "Found a free instance to use for this...", newinst );
 		}else {
 			inst = new ServiceInstance( );
 			inst.service = this;
@@ -319,7 +320,7 @@ export class Service  extends StoredObject{
 			}
 		};
 		inst.connect( ws );
-		console.log( "and instance should be added to active instances");
+		debug( "and instance should be added to active instances");
 		this.#active_instances.push(inst );
 		this.#instances.push( inst );
 		this.store();
@@ -420,7 +421,7 @@ export class Service  extends StoredObject{
 			adds++;
 		}
 		if( adds ) {
-			console.log( "Service", this.name, "gained", adds, "badge(s) from its registration" );
+			debug( "Service", this.name, "gained", adds, "badge(s) from its registration" );
 			await sash.store();
 		}
 		return adds;

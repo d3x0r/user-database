@@ -2,6 +2,7 @@
 //   (in a context that has ws, and opts)
 // (Import,on,PORT)
 const _debug_location = false;
+const debug = process.env.UDB_DEBUG ? console.log.bind( console ) : ()=>{}; // tracing; set UDB_DEBUG=1 to see it
 
 //const ws = this;
 //console.log( "Extend this websocket:", this );
@@ -161,7 +162,7 @@ if( srvc instanceof Array ) {
 	//org.forEach( registerOrg );
 } else if( srvc ) 
 	this.service = registerService( srvc, srvc.badges ).then( (s)=>{
-		console.llog( "Service register resolved:", s );
+		debug( "Service register resolved:", s );
 		return s;
 	} );
 

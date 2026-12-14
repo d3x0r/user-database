@@ -417,6 +417,8 @@ async function fillProviders() {
 	try { list = await ws.providers(); } catch( err ) { return; }
 	for( const box of root.querySelectorAll( ".providers" ) ) {
 		box.textContent = "";
+		// on the create-account form the same buttons make the account
+		const verb = box.closest( "#createForm" ) ? "Create with " : "Sign in with ";
 		for( const p of list ) {
 			const button = document.createElement( "div" );
 			button.className = "button provider-button provider-" + p.id;
@@ -436,7 +438,7 @@ async function fillProviders() {
 				icon.style.width = icon.style.height = "1.2em";
 				inner.appendChild( icon );
 			}
-			inner.appendChild( document.createTextNode( "Sign in with " + p.label ) );
+			inner.appendChild( document.createTextNode( verb + p.label ) );
 			button.appendChild( inner );
 			// straight from the click, so the browser lets the sign-in window open
 			popups.handleButtonEvents( button, ()=>{

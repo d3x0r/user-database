@@ -1,4 +1,5 @@
 import {sack} from "sack.vfs"
+import {debug} from "../debug.mjs"
 import {whenLoaded} from "sack.vfs/object-storage"
 
 import {l,StoredObject} from "../userDb.mjs"
@@ -71,7 +72,7 @@ export class Sash extends StoredObject{
 		return this;
 	}
 	clone( sash ) {
-		console.log( "sash clone This?", this, this.badges )
+		debug( "sash clone This?", this, this.badges )
 		this.badges.forEach( (b)=>sash.badges.push(b) );
 		return this;
 	}
@@ -91,7 +92,7 @@ export class Sash extends StoredObject{
 	}
         for( domain ) {
         	// // test sash.for( domain ) true....
-		if( !this.#service ) { console.log( "Sash does not belong to a service?" ); return false; }
+		if( !this.#service ) { debug( "Sash does not belong to a service?" ); return false; }
 		// callers pass either a domain name or a Domain/StoredDomain; a service's domain
 		// may also be either form once revived from storage.
 		const name = ( x )=>( "string" === typeof x ) ? x : ( x && ( x.name || ( x.domain && x.domain.name ) ) );

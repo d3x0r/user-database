@@ -22,6 +22,7 @@
 //   approvalQuiet: 3600       // seconds a refused or lapsed request is not raised again
 
 import {sack} from "sack.vfs"
+import {debug} from "./debug.mjs"
 import {config} from "./config.mjs"
 import {settle} from "./userDb.mjs"
 import {sameService} from "./db/Service.mjs"
@@ -97,7 +98,7 @@ export function declaredBadges( badges ) {
 	const out = {};
 	if( badges && "object" === typeof badges )
 		for( const tag in badges ) {
-			if( isGrantTag( tag ) ) { console.log( "A service may not declare the badge", tag, "; ignored" ); continue; }
+			if( isGrantTag( tag ) ) { debug( "A service may not declare the badge", tag, "; ignored" ); continue; }
 			out[tag] = badges[tag];
 		}
 	return out;
@@ -146,7 +147,7 @@ export function requestApproval( holder, info, handlers ) {
 	holder.approval = entry;
 	if( until && until > Date.now() ) { entry.silent = true; return entry; } // refused a while ago: wait, ask nobody
 	pending.set( entry.id, entry );
-	console.log( "Waiting for approval:", entry.kind, entry.org, entry.domain, entry.service, entry.address );
+	debug( "Waiting for approval:", entry.kind, entry.org, entry.domain, entry.service, entry.address );
 	for( const watcher of watchers )
 		entry.may( watcher.user ).then( ( ok )=>{
 			if( !ok || !pending.has( entry.id ) ) return;

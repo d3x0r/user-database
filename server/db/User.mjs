@@ -1,4 +1,5 @@
 import {sack} from "sack.vfs"
+import {debug} from "../debug.mjs"
 //const JSOX = sack.JSOX;
 import {config} from "../config.mjs"
 import {UserDb,l,StoredObject,settle} from "../userDb.mjs"
@@ -140,7 +141,7 @@ export class User  extends StoredObject{
 			// wrapper; settle them in place so later lookups see real Sash objects.
 			sash = await settle( sash );
 			if( sash && !( "for" in sash ) && sash.sash ) sash = sash.sash;
-			if( !sash || "function" !== typeof sash.for ) { console.log( "User has an unusable sash entry:", this.sashes[s] ); continue; }
+			if( !sash || "function" !== typeof sash.for ) { debug( "User has an unusable sash entry:", this.sashes[s] ); continue; }
 			this.sashes[s] = sash;
 			if( byService ? sameService( await settle( sash.service ), target ) : sash.for( target ) )
 				found.push(sash);

@@ -1,4 +1,5 @@
 import {sack} from "sack.vfs"
+import {debug} from "../debug.mjs"
 import {l,StoredObject} from "../userDb.mjs"
 
 export class UniqueIdentifier extends StoredObject {
@@ -9,6 +10,6 @@ export class UniqueIdentifier extends StoredObject {
 	}
 	store( ) {
 		super.store();
-		console.log( "??? Store of identifier was called");
+		debug( "??? Store of identifier was called");
 	}
 }

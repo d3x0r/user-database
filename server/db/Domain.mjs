@@ -1,6 +1,7 @@
 const debug_ = false;
 
 import {sack} from "sack.vfs"
+import {debug} from "../debug.mjs"
 import {whenLoaded} from "sack.vfs/object-storage"
 import { Organization } from "./Organization.mjs";
 import {Service} from "./Service.mjs"
@@ -66,15 +67,15 @@ export async function createInitialDomain(domain,service, user) {
 					}
 				}
 				const org = (await Organization.get( reg.org, user )) || (await Organization.new( reg.org, user ));
-				console.log( "Got org...")
+				debug( "Got org...")
 				const dom = await org.getDomain( domain, user );
-				console.log( "got domain...", dom );
+				debug( "got domain...", dom );
 				// a restart re-registers a service that is already stored; attach the new
 				// connection to that service instead of creating a duplicate by name
 				for( let s of dom.services ) {
 					if( s instanceof Promise ) s = await s;
 					if( s && s.name === service ) {
-						console.log( "Service", service, "already exists on", domain, "; reusing it for this registration" );
+						debug( "Service", service, "already exists on", domain, "; reusing it for this registration" );
 						s.addInstance( regPending.ws );
 						regPending.res( s );
 						l.registrations.splice( r, 1 );
@@ -96,11 +97,11 @@ export async function createInitialDomain(domain,service, user) {
 
 				// resolve the registration
 				regPending.p.then( (a)=>{
-					console.log( "Service has been notified of it's SID, this can now tell it to expec this user?")
+					debug( "Service has been notified of it's SID, this can now tell it to expec this user?")
 					return a;
 				})
 				regPending.res( newSrvc );
-				console.log( "This service has gotten a reply for their identity and is no longer 'registrations'");
+				debug( "This service has gotten a reply for their identity and is no longer 'registrations'");
 				l.registrations.splice( r, 1 );
 
 				//console.log( 'authorize...', svc, stringifier.stringify( org ) );
@@ -221,7 +222,7 @@ export class Domain  extends StoredObject{
 					if( !resolved ) rej();					 
 				});
 			}else {
-				console.log( "Should have free and active:", srvc.free, srvc.active)
+				debug( "Should have free and active:", srvc.free, srvc.active)
 				res( srvc );
 			}
 		} );

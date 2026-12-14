@@ -2,6 +2,7 @@
 const debug_ = false;  // controls logging... 
 
 import {sack} from "sack.vfs"
+import {debug} from "./debug.mjs"
 import {Events} from "sack.vfs/Events2" 
 import {ObjectStorage} from "sack.vfs/object-storage"
 import {StoredObject} from "sack.vfs/object-storage-object"
@@ -66,7 +67,7 @@ let initializing = new Promise( (res,rej)=>{
 	initResolve = res;
 	if( l.storage ) {
 		res();
-		console.log( "Already initalized before...." );
+		debug( "Already initalized before...." );
 	}
 } ).then( ()=>{
 	inited = true;
@@ -194,7 +195,7 @@ class UserDb extends Events {
 	static async hook( storage ) {
 		l.storage = storage;
 		BloomNHash.hook( storage );
-		console.trace( "------------- HOOK USER DATABASE --------------- ");
+		debug( "------------- HOOK USER DATABASE --------------- ");
 		//jsox.fromJSOX( "~T", TextureMsg, buildTexturefromJSOX );
 		encoders.forEach( e=>stringifier.toJSOX( e.tag, e.p, e.f ) );
 
@@ -305,7 +306,7 @@ class UserDb extends Events {
 		}
 		if( initResolve )
 			initResolve();
-		else console.log( "Init never resolves...." );
+		else debug( "Init never resolves...." );
 	}
 	static get stringifier() {
 		const stringifier = JSOX.stringifier();
@@ -332,10 +333,10 @@ class UserDb extends Events {
 			console.log( "clients to get ID fails?", i );
 			return l.clients.get( i ).then( (id)=>{
 				if( !id ) {
-					console.trace( "Why did something get id null?", i, id );
+					debug( "Why did something get id null?", i, id );
 				}
 				if( id && !id.id ){
-					console.log( "make sure we update to be a stored object?");
+					debug( "make sure we update to be a stored object?");
 					debugger;
 					id.store();
 					l.clients.store();
@@ -358,7 +359,7 @@ class UserDb extends Events {
 	static saveContinue(user, id){
 		if( user.next_login )
 			l.reconnect.delete( user.next_login );
-		console.log( "Save Continue - puts reconnect into database: ", id, user );
+		debug( "Save Continue - puts reconnect into database: ", id, user );
 		l.reconnect.set( id, user );
 		user.next_login = id;
 		return user.store();
@@ -377,9 +378,9 @@ class UserDb extends Events {
 
 	// register a service... this essentially blocs 
 	static async getService( ws, service ) {
-		console.log( 'this is called when a service registers...', "(service)",service.service, service.description )
+		debug( 'this is called when a service registers...', "(service)",service.service, service.description )
 		function defer(why) {
-			console.log( "Service:", service.description, " has to wait for registration...", why==2?"Service request pending":why);
+			debug( "Service:", service.description, " has to wait for registration...", why==2?"Service request pending":why);
 			const reg = { p:null, res:null,rej:null,msg:service,ws:ws };
 			reg.p = new Promise( (res,rej)=>{
 				reg.res = res; reg.rej=rej;
@@ -439,7 +440,7 @@ class UserDb extends Events {
 		} /*else {
 			// it might still be pending registration....
 			
-			console.log( 'already exists, but registrations:', l.registrations, dom.services );
+			debug( 'already exists, but registrations:', l.registrations, dom.services );
 		}*/
 		//return oldService;
 		// Ensure non-guest users have a sash for this service.
@@ -458,7 +459,7 @@ class UserDb extends Events {
 			}
 		}
 		const inst = oldService.getConnectedInstance();
-		console.log( "forUser", forUser, inst );
+		debug( "forUser", forUser, inst );
 		return inst;
 	}
 
@@ -467,7 +468,7 @@ class UserDb extends Events {
 		if( auth ) {
 			auth.res( {key:key,addr:addr} );
 		} else {
-			console.trace( "Why is somoene granting authorization that wasn't requested?", id, key, addr );
+			debug( "Why is somoene granting authorization that wasn't requested?", id, key, addr );
 		}
 	}
 }

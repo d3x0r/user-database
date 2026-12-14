@@ -8,6 +8,7 @@ const track_unique_identifiers = false;
 const enable_reconnect = true;
 
 import DNS from 'dns';
+import {debug} from "./debug.mjs"
 
 const colons = import.meta.url.split(':');
 const where = colons.length===2?colons[1].slice(1):(colons[1].slice( 3) + ":" + colons[2]);
@@ -50,6 +51,7 @@ import {ServiceData, serviceGetData, serviceSetData, mergeFields, splitPatch, us
 import {Providers, callbackPage, relayPage, GOOGLE_CLIENT_ID} from "./providers.mjs"
 import {mayGrant, grantTag, isGrantTag, requestApproval, pendingFor, decide, watch, cancelFor, isAdmitted, isWaiting, addressOf} from "./approvals.mjs"
 const providers = new Providers( config );
+console.log( "sign-in providers offered:", providers.list().map( ( p )=>p.id ).join( ", " ) || "none" );
 
 // is this registration the login server's own service (service.jsox beside it)
 let ownService;
@@ -85,7 +87,7 @@ const serviceLoginScript = disk.read( nearPath+"/serviceLogin.mjs" ).toString();
 
 import {UserDbRemote} from "./serviceLogin.mjs";
 
-console.log( "getting request handler?", process.env.RESOURCE_PATH || (nearPath + "/../ui")  );
+debug( "getting request handler?", process.env.RESOURCE_PATH || (nearPath + "/../ui")  );
 export const loginRequest = getRequestHandler(	{ 
 		resourcePath,
 		npmPath
@@ -159,12 +161,12 @@ UserDb.on( "pickSash", ( { user, choices } )=>{
 			return p.p;
 		}
 	}
-	console.log( "pickSash: no login connection for", user && user.name, "; using the default choice" );
+	debug( "pickSash: no login connection for", user && user.name, "; using the default choice" );
 	return null;
 } );
 
 function serviceRequestFilter( req, res ) {
-	console.log( "userDbServer req filter:", req.url );
+	debug( "userDbServer req filter:", req.url );
 	if( req.url == "/serviceLogin.mjs" ) {
 		let filePath = nearPath + "/../ui"+ req.url;
 		if( disk.isDir( filePath ) ) filePath += "/index.html"; 
@@ -173,7 +175,7 @@ function serviceRequestFilter( req, res ) {
 			//if( contentEncoding ) headers['Content-Encoding']=contentEncoding;
 			res.writeHead(200, headers );
 			res.end( disk.read( filePath ) );
-console.log( "--- write head --- " );
+debug( "--- write head --- " );
 			return true;
 		}
 	}
@@ -198,7 +200,7 @@ function openLoginServer( opts, cb )
 
 	enableLogin( server.server, server.server.app, expectRequest );
 
-	console.log( "login serving on " + opts.port );
+	debug( "login serving on " + opts.port );
 	// enableLogin() above already opens this server's own service connection to itself
 	// (that is where expectRequest is wired).  A second UserDbRemote.open() here made the
 	// service register two instances, only one of which answered expect requests, so a
@@ -217,13 +219,13 @@ export class UserServer extends Protocol {
 		this.server.app.get( "/auth/callback", (req, res)=>{ providerCallback( req, res ); return true; } );
 		// server.server is the websocket itself
 
-		console.log( "File handler is a protocol level handler... should only add once?" );
+		debug( "File handler is a protocol level handler... should only add once?" );
 		this.addFileHandler();
 	}
 
 	accept(ws){
 		if( !ws.headers ) {
-			console.log( "Incomplete socket request:", ws );
+			debug( "Incomplete socket request:", ws );
 			return false;
 		}
 		const protocol = ws.headers["Sec-WebSocket-Protocol"];
@@ -263,11 +265,12 @@ export class UserServer extends Protocol {
 		const pageOrigin = ws.ws.headers["Origin"] || ws.ws.headers["origin"] || "";
 		const pageIsOurs = ( ()=>{ try { return !!pageOrigin && new URL( pageOrigin ).host === ( ws.ws.headers["Host"] || ws.ws.headers["host"] ); } catch( err ) { return false; } } )();
 		const maySee = ( domain )=>domainVisible( domain, pageOrigin, pageIsOurs ? pageOrigin : null, config.profileOrigins );
-		console.log( "Connect:", ws.ws.connection.remoteAddress, "protocol:", protocol )
+		debug( "Connect:", ws.ws.connection.remoteAddress, "protocol:", protocol )
 		// start a provider sign-in for the page on this socket; the reply carries where to send the popup
 		const providerStart = ( id, purpose )=>{
-			const scheme = config.certPath ? "https:" : "http:"; // behind a proxy that adds TLS: set publicUrl
-			const base = config.publicUrl || ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) );
+			const scheme = ( config.certPath || process.env.SSL_PATH ) ? "https:" : "http:"; // behind a proxy that adds TLS: set publicUrl
+			// a page served by this server says how it was reached, scheme included; otherwise go by the certificates
+			const base = config.publicUrl || ( pageIsOurs ? pageOrigin : ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) ) );
 			if( !pageOrigin ) return { ok:false, message:"Sign-in with a provider needs a web page." };
 			const rec = providers.begin( id, { owner:MyWS.state, origin:pageOrigin, redirect:base.replace( /\/$/, "" ) + "/auth/callback", purpose } );
 			if( !rec ) return { ok:false, message:"That sign-in is not offered here." };
@@ -279,7 +282,7 @@ export class UserServer extends Protocol {
 			
 			ws.on("message", handleService );
 			ws.on("close", closeService );
-			console.log( "sending service fragment" );
+			debug( "sending service fragment" );
 			ws.send( serviceMethodMsg );
 		} else if( protocol === "admin" ){
 			ws.on("message", handleAdmin);
@@ -689,7 +692,7 @@ export class UserServer extends Protocol {
 		}
 
 		function handleService( ws, msg_ ) {
-			console.log( "MSG:", msg_ );
+			debug( "MSG:", msg_ );
 			const msg = JSOX.parse( msg_ );
 			//console.log( 'userLocal message:', msg );
 			if( msg.op === "register" ) {
@@ -708,7 +711,7 @@ export class UserServer extends Protocol {
 
 		function handleClient( ws, msg_ ) {
 			ws = MyWS;
-			console.log( "MSG:", msg_ );
+			debug( "MSG:", msg_ );
 			const msg = JSOX.parse( msg_ );
 			debug_messages_ && console.trace( 'UserDbServer message:', msg );
 			try {
@@ -717,7 +720,7 @@ export class UserServer extends Protocol {
 				} else if( msg.op === "newClient" ){
 					if( track_unique_identifiers )
 						newClient( ws, msg );
-					else console.log( "Not tracking client identifiers, don't send server generated devkey...", msg );
+					else debug( "Not tracking client identifiers, don't send server generated devkey...", msg );
 				} else if( msg.op === "request" ){
 					getUserService( ws, msg );
 				} else if( msg.op === "service" ){
@@ -779,7 +782,7 @@ export class UserServer extends Protocol {
 	function setKey( f, ws, val ) {
 		if( !f || f === "undefined") {
 			f = sack.Id();
-			console.log( 'sending new id', f );
+			debug( 'sending new id', f );
 			ws.send( `{"op":"set","value":"${val}","key":${JSON.stringify(f)}}` );
 		}
 		return f;
@@ -854,7 +857,7 @@ export class UserServer extends Protocol {
 			}
 		}
 		else {
-			console.log( "Resume ID didn't match a user?", msg );
+			debug( "Resume ID didn't match a user?", msg );
 			ws.send( JSON.stringify( { op:"resume", success: false, id:msg.id } ));
 		}
 	}
@@ -873,7 +876,7 @@ export class UserServer extends Protocol {
 		}
 		//console.log( 'waiting for a user forever?')
 		const user = await UserDb.getUser( msg.account );
-		console.log( "user:", google, user );
+		debug( "user:", google, user );
 		let externalCheckOk = false;
 		if( client && google ) {
 			// Only what Google signed counts.  The token must be for this application, and it
@@ -902,7 +905,7 @@ export class UserServer extends Protocol {
 			//console.log( "User Doing Login with another client:", user, user.unique );
 			if( user.unique.key !== isClient.key )
 				sendKey( ws, "clientId", user.unique.key );
-			else console.log( "unique is not yet UNIQUE..."
+			else debug( "unique is not yet UNIQUE..."
 					, user.unique.id, isClient.id, user.unique.key, isClient.key );
 			// force deviceId to null?
 			//msg.deviceId = null; // force generate new device for reversion
@@ -921,7 +924,7 @@ export class UserServer extends Protocol {
 		ws.state.login = msg;
 		if( enable_device_tracking ) {
 			const dev = await user.getDevice( msg.deviceId );
-			console.log( "dev:", dev );
+			debug( "dev:", dev );
 			if( !dev ) {
 				ws.state.login = msg;
 				// ask the device to add a device.
@@ -930,13 +933,13 @@ export class UserServer extends Protocol {
 				return;
 			}
 			if( !dev.active ) {
-				console.log( "inacive state");
+				debug( "inacive state");
 				ws.send( JSON.stringify( {op:"login", success:false, inactive:true, id:msg.id } ) );
 				return;
 			}
 		}
 		//console.log( "sending false" );
-		console.log( "Otherwise I guess it's true?" );
+		debug( "Otherwise I guess it's true?" );
 		ws.send( JSON.stringify( { op:"login", success: true, id:msg.id, name: user.name } ));
 		if( enable_reconnect ) {
 			const key = sack.Id();
@@ -976,8 +979,15 @@ export class UserServer extends Protocol {
 			return res.end( relayPage() );
 		}
 		const state = q.get( "state" ) || "";
-		const rec = providers.pending( state );
-		if( !rec ) return page( { origin:"", state, error:"This sign-in has expired; close this window and start again." } );
+		const rec = providers.find( state );
+		if( !rec ) {
+			console.log( "provider callback for a sign-in this server does not hold:", state.slice( 0, 6 ), "with", [ ...q.keys() ].join( "," ) );
+			return page( { origin:"", state, error:"This sign-in has expired; close this window and start again." } );
+		}
+		// asked again for one already answered (a reload, or something fetching the address twice):
+		// the same page again; the code in it still only works once, for the socket that started this
+		if( rec.code )
+			return page( { origin:rec.origin, state, code:rec.code, ask:!( await originKnown( rec ) ), who:rec.identity.email || rec.identity.name } );
 		if( !q.get( "code" ) && !q.get( "id_token" ) )
 			return page( { origin:rec.origin, state, error: q.get( "error" ) === "access_denied" ? "Sign-in cancelled." : "The sign-in was not completed." } );
 		try {
@@ -1079,14 +1089,14 @@ export class UserServer extends Protocol {
 
 		const oldUser = await User.get( msg.account );
 		if( oldUser ) {
-			console.log( "user Account exists");
+			debug( "user Account exists");
 			ws.send( JSON.stringify( { op:"create", success: false, account:true, id:msg.id } ) );
 			return;
 		}
 
 		const oldUser2 = msg.email && (await User.getEmail( msg.email ));
 		if( oldUser2 ) {                 
-			console.log( "create user email exists");
+			debug( "create user email exists");
 			ws.send( JSON.stringify( { op:"create", success: false, email:true, id:msg.id } ) );
 			return;
 		}
@@ -1096,7 +1106,7 @@ export class UserServer extends Protocol {
 		ws.state.user= user;
 		ws.state.user.authorize = true;
 		// Looks like this should have passed all setup conditions and got created?
-		console.log( "Success creating user." );
+		debug( "Success creating user." );
 		ws.send( JSON.stringify( {op:"create", success:true, id:msg.id } ) );
 	}
 
@@ -1216,7 +1226,7 @@ export class UserServer extends Protocol {
 		// sid is the last SID we assigned.
 		//console.log( "Service message:", msg );
 		if( msg.sid ) {
-			console.log( "service is asking to reconnect...", msg.sid );
+			debug( "service is asking to reconnect...", msg.sid );
 			// this will wait until a client asks for this service; even on reconnect
 			const srvc = await UserDb.getService( ws, msg.svc );
 			//console.log( "Service:", srvc );
@@ -1226,7 +1236,7 @@ export class UserServer extends Protocol {
 			if( state ) state.service = srvc;
 			const inst = srvc.getServiceInstance( msg.sid, ws );
 			if( inst ){
-				console.log( "This is connecting the socket to the active instance..." );
+				debug( "This is connecting the socket to the active instance..." );
 				inst.connect( ws );		
 			} else {
 				console.log(" THis is adding a new instance for that service; BAD id recovery");
@@ -1237,16 +1247,16 @@ export class UserServer extends Protocol {
 		} 
 		else 
 		{
-			console.log( "otherwise find the service (post reg)", msg );
+			debug( "otherwise find the service (post reg)", msg );
 			// msg has addr:[], iaddr:[], loc:(uid), sid:false, op:register
 			//       , svc:{badges,description,domain,or,service}
 			const svcInst = await  UserDb.getService( ws, msg.svc ).then( async (s)=>{ await instanceAllowed( s, ws, msg ); await s.syncBadges( msg.svc && msg.svc.badges ); await syncProfile( s, msg.svc && msg.svc.profile ); if( state ) state.service = s; return s.addInstance( ws ); } );
 			if( svcInst ) {
 				// register service finally gets a result... and sends my response.
-				console.log( "Service resulted, and is an instance?", svcInst );
+				debug( "Service resulted, and is an instance?", svcInst );
 				ws.send( JSOX.stringify( registerReply( svcInst.sid ) ) );
 			}else {
-				console.log( "service will always exist or this wouldn't run.");
+				debug( "service will always exist or this wouldn't run.");
 			}
 			
 			// waiting to be allowed...
@@ -1258,7 +1268,7 @@ export class UserServer extends Protocol {
 		debug_ && console.log( "Calling requestservice", ws.state );
 		//console.log( "So this request should have a user..." );
 		const inst = await UserDb.requestService( msg.domain, msg.service, ws.state.user );
-		console.log( "is there an instance? (after promise)", inst );
+		debug( "is there an instance? (after promise)", inst );
 		if( inst ) {
 			//console.log( "Service result:", inst, "for", msg );
 			inst.authorize( msg.id, ws.state.user ).then( ( expect )=>{
@@ -1269,7 +1279,7 @@ export class UserServer extends Protocol {
 			if( ws.state.forGuest )
 				ws.send( JSOX.stringify( {op:"request", id:msg.id, ok:false, noUsers:true } ) );
 			else {
-				console.log( "Sending reply to client that we don't have a service yet?" );
+				debug( "Sending reply to client that we don't have a service yet?" );
 				ws.send( JSOX.stringify( {op:"request", id:msg.id, ok:false, probe:true, approval:isWaiting( msg.domain, msg.service ) } ) );
 			}
 		}
@@ -1278,7 +1288,7 @@ export class UserServer extends Protocol {
 	function pickedSash( ws, msg ) {
 		const state = l.states.find( ( st )=>st.ws === ws );
 		const wait = state && state.waits.pickSash;
-		if( !wait ) { console.log( "pickSash reply with nothing waiting:", msg ); return; }
+		if( !wait ) { debug( "pickSash reply with nothing waiting:", msg ); return; }
 		if( msg.ok ) wait.res( msg.sash );
 		else         wait.res( null ); // declined or failed: fall back rather than fail the login
 	}

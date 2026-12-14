@@ -182,6 +182,12 @@ export class Providers {
 		return rec;
 	}
 
+	// a sign-in that was started and has not timed out, whether or not it has been answered
+	find( state ) {
+		this.#sweep();
+		return this.#states.get( state ) || null;
+	}
+
 	pending( state ) {
 		this.#sweep();
 		const rec = this.#states.get( state );
@@ -254,7 +260,7 @@ export function relayPage() {
 		, '<style>body{font-family:sans-serif;background:#222;color:#eee;text-align:center;padding:2em 1em}</style></head><body>'
 		, '<p id="note">Signing in...</p><script>'
 		, 'if( location.hash.length > 1 ) location.replace( location.pathname + "?" + location.hash.slice( 1 ) );'
-		, 'else document.getElementById( "note" ).textContent = "This sign-in has expired; close this window and start again.";'
+		, 'else document.getElementById( "note" ).textContent = "Nothing came back from the sign-in; close this window and try again.";'
 		, '</script></body></html>' ].join( "\n" );
 }
 
