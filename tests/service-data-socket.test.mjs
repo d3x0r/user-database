@@ -330,6 +330,14 @@ try {
 		const offered = await profileAsk( { op:"mergeStart", account:"sam-account", password:"hash-of-sam" } );
 		assert.equal( offered.ok, true, offered.error );
 		assert.equal( offered.other, "Sam Second" );
+		// both accounts wore a sash for promo; the one account now holds both, and is asked which to wear
+		const picks = [];
+		const answer = ( sock )=>sock.next( ( m )=>m.op === "pickSash" ).then( ( m )=>{
+			picks.push( m.choices );
+			sock.send( { op:"pickSash", ok:true, sash:m.choices[m.choices.length - 1].name } );
+			answer( sock );
+		} );
+		answer( login );
 		const heard = promo.next( ( m )=>m.op === "userMerged" );
 		const merged = await profileAsk( { op:"mergeAccount" } );
 		assert.equal( merged.ok, true, merged.error );
@@ -356,6 +364,7 @@ try {
 		assert.equal( ( await request( login, "test.example", "promo" ) ).ok, true );
 		assert.equal( promo.expected[at].UID, UID );
 		assert.deepEqual( promo.expected[at].was, [ UID2 ] );
+		assert.ok( picks.length >= 1 && picks[0].length === 2, "asked which of the two promo sashes to wear: " + JSON.stringify( picks ) );
 
 		// the merged account's name and password now open the surviving account
 		const again = await connect( "login" );

@@ -439,6 +439,54 @@ try {
 		assert.equal( reply.name, annName, "Cy's sign-in now opens Ann's account" );
 	} );
 
+	await test( "an account a provider made keeps a second sign-in waiting until it takes a name of its own", async ()=>{
+		// Dee signs in with one provider, Eve's account is what another provider made for the same person
+		provider.who = { sub:"5005", email:"dee@example.test", email_verified:true, name:"Dee Example" };
+		const dee = await connect( "login", own );
+		assert.equal( ( await signIn( dee ) ).reply.name, "Dee Example" );
+		provider.who = { sub:"6006", email:"eve@example.test", email_verified:true, name:"Eve Example" };
+		assert.equal( ( await signIn( await connect( "login", own ), "open" ) ).reply.name, "Eve Example" );
+
+		const info = await dee.ask( { op:"request", domain:"d3x0r.org", service:"login" } );
+		profile = await connect( "profile", own );
+		profile.send( info.svc.key instanceof Array ? info.svc.key[0] : info.svc.key );
+		const p = await profile.next( ( m )=>m.op === "profile" );
+		assert.equal( p.providerMade, true );
+		assert.deepEqual( p.todo, [] );
+
+		// proven, but not linked: it is left as a thing to do
+		const r = await link( "open" );
+		assert.equal( r.ok, false );
+		assert.equal( r.needAccount, true );
+		assert.equal( ( await profileAsk( { op:"mergeAccount" } ) ).ok, false, "nothing was offered to merge" );
+		const waiting = await summary();
+		assert.deepEqual( waiting.todo, [ { provider:"open", label:"Open", as:"eve@example.test" } ] );
+		assert.equal( waiting.providers.find( ( x )=>x.id === "open" ).linked, false );
+		assert.equal( ( await signIn( await connect( "login", own ), "open" ) ).reply.name, "Eve Example", "until then it opens what it always did" );
+
+		// names that are taken are refused; then the account is made and both sign-ins open it
+		assert.equal( ( await profileAsk( { op:"unify", account:"bob", name:"Dee" } ) ).ok, false );
+		assert.equal( ( await profileAsk( { op:"unify", account:"dee", name:"Bob" } ) ).ok, false );
+		const made = await profileAsk( { op:"unify", account:"dee", name:"Dee" } );
+		assert.equal( made.ok, true, made.error );
+		assert.deepEqual( made.linked, [ "Open" ] );
+		const after = await summary();
+		assert.equal( after.account, "dee" ); assert.equal( after.name, "Dee" );
+		assert.equal( after.providerMade, false );
+		assert.deepEqual( after.todo, [] );
+		assert.deepEqual( after.linked.map( ( a )=>a.name ).sort(), [ "Dee Example", "Eve Example" ] );
+		assert.deepEqual( after.providers.filter( ( x )=>x.linked ).map( ( x )=>[ x.id, x.as ] ), [ [ "fake", "dee@example.test" ], [ "open", "eve@example.test" ] ] );
+		assert.equal( ( await signIn( await connect( "login", own ), "open" ) ).reply.name, "Dee" );
+		provider.who = { sub:"5005", email:"dee@example.test", email_verified:true, name:"Dee Example" };
+		assert.equal( ( await signIn( await connect( "login", own ) ) ).reply.name, "Dee" );
+		assert.equal( ( await profileAsk( { op:"unify", account:"dee2", name:"Dee Two" } ) ).ok, false, "it has its name now" );
+
+		// a named account links a new sign-in directly, as before
+		provider.who = { sub:"7007", email:"dee-other@example.test", email_verified:true, name:"Dee Other" };
+		assert.equal( ( await profileAsk( { op:"unlinkProvider", provider:"open" } ) ).ok, true );
+		assert.equal( ( await link( "open" ) ).ok, true );
+	} );
+
 	await test( "the accounts and their sign-ins survive a look from a fresh password login", async ()=>{
 		const s = await connect( "login", own );
 		const r = await s.ask( { op:"login", account:"bob", password:bobPass } );

@@ -401,7 +401,17 @@ export class UserServer extends Protocol {
 					const rec = providers.take( msg.code, MyWS.state );
 					if( !rec || rec.purpose !== "link" ) return reply( { ok:false, error:"That sign-in was not completed." } );
 					const holder = await survivor( await settle( await db.identity.get( identityKey( rec.identity ) ) ) );
-					if( holder && holder !== account && holder.userId !== account.userId ) {
+					const others = !!holder && holder !== account && holder.userId !== account.userId;
+					if( ( others || !holder ) && providerMade( account ) ) {
+						// proven, and kept as a thing to do: it is linked when this account takes a name
+						const i = rec.identity;
+						if( !( account.todoLinks instanceof Array ) ) account.todoLinks = [];
+						if( !account.todoLinks.find( ( t )=>identityKey( t ) === identityKey( i ) ) )
+							account.todoLinks.push( { provider:i.provider, sub:i.sub, email:i.email, name:i.name, label:i.label, at:new Date() } );
+						await account.store();
+						return reply( { ok:false, needAccount:true, label:i.label, error:needAccountText } );
+					}
+					if( others ) {
 						// they have just signed in to that account too, so it is theirs to merge
 						pendingMerge = { other:holder, ident:rec.identity, expires:Date.now() + 5 * 60 * 1000 };
 						return reply( { ok:false, merge:true, other:holder.name, label:rec.identity.label
@@ -413,6 +423,7 @@ export class UserServer extends Protocol {
 				case "mergeStart": {
 					// by the other account's name and password
 					if( account.guest ) return reply( { ok:false, error:"Guest accounts cannot be merged." } );
+					if( providerMade( account ) ) return reply( { ok:false, needAccount:true, error:needAccountText } );
 					const other = await survivor( await settle( await UserDb.getUser( String( msg.account || "" ) ) ) );
 					if( !other || other.guest || other.passwordless || !msg.password || other.pass !== msg.password )
 						return reply( { ok:false, error:"No account matches that name and password." } );
@@ -428,6 +439,30 @@ export class UserServer extends Protocol {
 					if( !r.ok ) return reply( r );
 					if( p.ident ) await linkIdentity( account, p.ident );
 					return reply( { ok:true, merged:p.other.name } );
+				}
+				case "unify": {
+					// a provider-made account takes an account name and display name of its own: a new
+					// account is made under those names and this one, with whatever waits to be linked, joins it
+					if( account.guest || !providerMade( account ) ) return reply( { ok:false, error:"This account already has a name of its own." } );
+					const acct = String( msg.account || "" ).trim(), name = String( msg.name || "" ).trim();
+					if( acct.length < 3 || name.length < 3 ) return reply( { ok:false, error:"Account name and display name must be at least 3 characters." } );
+					if( acct.includes( "\u{FEFF}" ) || name.includes( "\u{FEFF}" ) ) return reply( { ok:false, error:"That name contains a reserved character." } );
+					if( await db.account.get( acct ) || await db.name.get( acct ) ) return reply( { ok:false, error:"That account name is already in use." } );
+					if( name !== account.name && ( await db.name.get( name ) || await db.account.get( name ) ) ) return reply( { ok:false, error:"That display name is already in use." } );
+					const r = await unify( account, acct, name, msg.password );
+					if( !r.ok ) return reply( r );
+					// everything open as the old account is now open as the new one
+					for( const st of l.states ) if( st.user === account ) st.user = r.account;
+					user.user = r.account;
+					user.name = r.account.name;
+					if( unwatch ) { unwatch(); unwatch = watch( ws, r.account ); }
+					return reply( { ok:true, account:r.account.account, name:r.account.name, linked:r.linked, failed:r.failed } );
+				}
+				case "dropLink": {
+					const had = ( account.todoLinks || [] ).length;
+					account.todoLinks = ( account.todoLinks || [] ).filter( ( t )=>t.provider !== msg.provider );
+					if( account.todoLinks.length !== had ) await account.store();
+					return reply( { ok:true } );
 				}
 				case "unlinkProvider": {
 					const list = account.identities || [];
@@ -664,6 +699,10 @@ export class UserServer extends Protocol {
 				, guest: account ? !!account.guest : true
 				, hasEmail: !!( account && account.email )
 				, passwordless: !!( account && account.passwordless )
+				// made by a provider sign-in: it needs a name of its own before anything is linked to it
+				, providerMade: providerMade( account )
+				, todo: ( ( account && account.todoLinks ) || [] ).map( ( t )=>( { provider:t.provider, label:t.label, as:t.email || t.name || "" } ) )
+				, linked: ( ( account && account.absorbed ) || [] ).filter( ( a )=>a.name ).map( ( a )=>( { name:a.name } ) )
 				// every sign-in offered here, and which of them already open this account
 				// registrations waiting for someone like this account to let them in
 				, approvals: account ? await pendingFor( account ) : []
@@ -978,6 +1017,10 @@ export class UserServer extends Protocol {
 	}
 
 	const identityKey = ( i )=>i.provider + ":" + i.sub;
+	// an account a provider sign-in made, never given a name of its own: its account name is still
+	// that sign-in's key.  It opens with that one sign-in; linking anything more takes a named account.
+	const providerMade = ( user )=>!!user && ( user.identities || [] ).some( ( i )=>identityKey( i ) === user.account );
+	const needAccountText = "Linking sign-ins takes an account with a name of its own. This one is waiting on your profile: choose an account name there to finish.";
 
 	// is the page that asked for a sign-in one of ours, or a site registered here?
 	async function originKnown( rec ) {
@@ -1043,12 +1086,6 @@ export class UserServer extends Protocol {
 		return user || null;
 	}
 
-	async function sashTags( sash ) {
-		const tags = [];
-		for( let badge of ( sash.badges || [] ) ) { badge = await settle( badge ); if( badge && badge.tag ) tags.push( badge.tag ); }
-		return tags;
-	}
-
 	// `from` becomes part of `into`.  Its sign-ins and its name and password open `into`; its sashes
 	// are worn by `into` (two for one service: the person is asked which, as always); what it started
 	// is `into`'s to approve; what services kept against it is brought in by ServiceData, a domain
@@ -1065,25 +1102,17 @@ export class UserServer extends Protocol {
 			sash = await settle( sash );
 			if( sash && sash.sash && !( "badges" in sash ) ) sash = sash.sash;
 			if( !sash ) continue;
-			// one that grants nothing new for its service is not worth a second hat (and being asked which to wear)
-			const theirs = await sashTags( sash ), service = await settle( sash.service );
-			let covered = false;
-			for( let mine of into.sashes ) {
-				mine = await settle( mine );
-				if( mine && mine.sash && !( "badges" in mine ) ) mine = mine.sash;
-				if( !mine || !sameService( await settle( mine.service ), service ) ) continue;
-				const have = await sashTags( mine );
-				if( theirs.every( ( t )=>have.includes( t ) ) ) { covered = true; break; }
-			}
-			if( !covered ) await into.addSash( sash );
+			// every one is kept: two for one service is the person's to choose between, each time
+			await into.addSash( sash );
 		}
 		for( const d of from.devices || [] ) into.devices.push( d );
-		into.absorbed = [ ...( into.absorbed || [] ), { userId:from.userId, keys:Object.assign( {}, from.keys ) }, ...( from.absorbed || [] ) ];
+		into.absorbed = [ ...( into.absorbed || [] ), { userId:from.userId, keys:Object.assign( {}, from.keys ), account:from.account, name:from.name }, ...( from.absorbed || [] ) ];
 		UserDb.forgetContinue( from );
 		from.identities = [];
 		from.sashes = [];
 		from.devices = [];
 		from.absorbed = [];
+		from.todoLinks = [];
 		from.merged = into.account; // by account name: the account index finds it
 		await from.store();
 		await into.store();
@@ -1098,6 +1127,31 @@ export class UserServer extends Protocol {
 			catch( err ) { console.log( "merge: service data could not be brought in for", domain, err ); }
 		}
 		return { ok:true };
+	}
+
+	// A provider-made account takes a name: a new account is made under `acct` / `name`, the
+	// provider-made one becomes part of it, and so does every sign-in that was waiting (with the
+	// account that sign-in opened, if it had one).  No password means it still opens only by sign-ins.
+	async function unify( child, acct, name, password ) {
+		const todo = ( child.todoLinks || [] ).slice();
+		const parent = new User();
+		parent.account = acct;
+		parent.name = name;
+		parent.email = child.email || "";
+		parent.pass = password ? String( password ) : ( sack.Id() + sack.Id() );
+		parent.passwordless = !password;
+		parent.guest = false;
+		const r = await mergeAccounts( parent, child );
+		if( !r.ok ) return r;
+		const linked = [], failed = [];
+		for( const t of todo ) {
+			const holder = await survivor( await settle( await db.identity.get( identityKey( t ) ) ) );
+			let ok = true;
+			if( holder && holder.userId !== parent.userId ) ok = ( await mergeAccounts( parent, holder ) ).ok;
+			if( ok ) ok = ( await linkIdentity( parent, t ) ).ok;
+			( ok ? linked : failed ).push( t.label || t.provider );
+		}
+		return { ok:true, account:parent, linked, failed };
 	}
 
 	// the services of a domain hear that one of the ids they know a user by now leads to another

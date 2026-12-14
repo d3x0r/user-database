@@ -274,19 +274,36 @@ address dialled) and `UserDbRemote.loginUrls` (the list, or else the dialled add
 
 ## Merging accounts
 
-Someone who signed in once with Google and once with a password has two accounts.  From the profile
-page of the one they want to keep, adding a sign-in that already opens another account offers to merge
-that account in; the popup they just completed is the proof that it is theirs.  (The profile socket
-also takes `{ op:"mergeStart", account, password }` to name the other account by its name and
-password; either way nothing happens until `{ op:"mergeAccount" }` follows within five minutes.)
+Someone who signed in once with Google and once with Yahoo has two accounts, each named after the
+sign-in that made it.  They become one under an account with a name of its own: the accounts a
+provider made are linked beneath it, and it lists them.
 
-The account they are signed in to survives.  It cannot be undone.
+**An account a provider made links nothing by itself.**  Its profile says `providerMade:true`.
+Adding another sign-in from it still runs the popup, which proves the sign-in is theirs, but the reply
+is `{ ok:false, needAccount:true }` and the sign-in is kept on the account as a thing to do
+(`todo:[ { provider, label, as } ]` in the profile; `{ op:"dropLink", provider }` forgets one).  Nothing
+else changes, and nobody is made to finish: both sign-ins go on opening what they always did.
+
+**To finish, they choose an account name and a display name**: `{ op:"unify", account, name }` (a
+`password` hash may be sent too; without one the account opens only by its sign-ins until a password
+is set).  A new account is made under those names.  The provider-made account becomes part of it, and
+so does every sign-in that was waiting, along with the account that sign-in used to open.  The profile
+socket, and every login connection open as the old account, carry on as the new one.
+
+**An account that already has its own name** links directly.  Adding a sign-in nobody uses just adds
+it.  Adding one that already opens another account offers to merge that account in; the popup they
+just completed is the proof.  (`{ op:"mergeStart", account, password }` names the other account by its
+name and password instead.)  Either way nothing happens until `{ op:"mergeAccount" }` follows within
+five minutes.
+
+The named account survives; each account it took in records it as its parent, and the profile lists
+them in `linked`.  It cannot be undone.
 
 - **Sign-ins**: the other account's providers, and its account name and password, now open the
   surviving account.
-- **Sashes**: the surviving account wears the other's sashes too.  One that grants nothing its own
-  sash for that service does not already grant is dropped; otherwise it has two for the service and is
-  asked which to wear, as anyone with two is.
+- **Sashes**: the surviving account wears every sash the others wore.  Two for one service means the
+  person is asked which to wear each time they go to that service, the way a manager who is also a
+  cashier is.
 - **What it started**: an organization, domain or service the other account started is the surviving
   account's to approve.
 - **Service data** is brought in one domain at a time, when the merge happens for every service the

@@ -33,6 +33,17 @@
 <div class="profile-section" id="providerSection" style="display:none">
 	<div class="profile-label">Sign-in methods</div>
 	<div id="providers"></div>
+	<div id="linkedAccounts" class="service-hint"></div>
+</div>
+
+<!-- for an account a provider sign-in made: give it a name of its own, which links what is waiting -->
+<div class="profile-section" id="unifySection" style="display:none">
+	<div class="profile-label service-title">One account for all your sign-ins</div>
+	<div class="service-hint" id="unifyHint"></div>
+	<div id="todoLinks"></div>
+	<div class="profile-row"><span class="profile-label">Account name</span> <input id="unifyAccount" class="loginUsername" type="text" autocomplete="username"></div>
+	<div class="profile-row"><span class="profile-label">Display name</span> <input id="unifyName" class="loginUsername" type="text" autocomplete="nickname"></div>
+	<div class="profile-row"><button id="unify" class="button"><span class="buttonInner">Create Account</span></button></div>
 </div>
 
 <div class="profile-section" id="passwordSection">

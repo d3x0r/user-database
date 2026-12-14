@@ -22,10 +22,12 @@ export class User  extends StoredObject{
 	passwordless = false; // made by a provider sign-in; nobody knows its password until one is set
 	// ---- merged accounts ----
 	merged = null;   // account name of the one this was merged into; it opens that one and holds nothing itself
-	absorbed = [];   // { userId, keys } of each account merged into this one
+	absorbed = [];   // { userId, keys, account, name } of each account merged into this one
 	keys = {};       // service-data records this account uses under an id that is not its own:
 	                 //   { <domain>:UID, "org:<name>":key }  (taken over from an absorbed account)
 	folded = {};     // per domain / "org:<name>": how many of `absorbed` have been looked at
+	todoLinks = [];  // { provider, sub, email, name, label, at }: sign-ins proven from this account's
+	                 //   profile that wait for it to be given an account name of its own
 	created = new Date();
 	
 	constructor() {

@@ -30,7 +30,12 @@ export class ProfileContent {
 			, emailSection: q( "emailSection" ), toggleEmail: q( "toggleEmail" )
 			, newEmail: q( "newEmail" ), emailPassword: q( "emailPassword" ), saveEmail: q( "saveEmail" )
 			, status: q( "status" ), logout: q( "logout" )
+			, unifySection: q( "unifySection" ), unifyHint: q( "unifyHint" ), todoLinks: q( "todoLinks" )
+			, unifyAccount: q( "unifyAccount" ), unifyName: q( "unifyName" ), unify: q( "unify" )
+			, linkedAccounts: q( "linkedAccounts" )
 		};
+		popups.handleButtonEvents( this.#el.unify, ()=>this.unify() );
+		this.#el.unifyName.addEventListener( "keydown", ( evt )=>{ if( evt.key === "Enter" ) this.unify(); } );
 
 		popups.handleButtonEvents( this.#el.saveName, ()=>this.saveName() );
 		popups.handleButtonEvents( this.#el.savePassword, ()=>this.savePassword() );
@@ -73,7 +78,8 @@ export class ProfileContent {
 		// a profile arriving means the service is connected: neither of these is still true
 		if( el.status.textContent === "Loading profile..." || el.status.textContent === "Disconnected from the profile service." ) this.status( "" );
 		el.displayName.value = data.name || "";
-		el.account.textContent = data.guest ? "(guest)" : ( data.account || "" );
+		el.account.textContent = data.guest ? "(guest)" : data.providerMade ? "(none yet)" : ( data.account || "" );
+		this.renderUnify( data );
 		el.created.textContent = data.created ? new Date( data.created ).toLocaleString() : "";
 		el.emailState.textContent = data.guest ? "none" : ( data.hasEmail ? "on file" : "none on file" );
 		el.toggleEmail.querySelector( ".buttonInner" ).textContent = data.hasEmail ? "Change" : "Add";
@@ -540,6 +546,49 @@ export class ProfileContent {
 		}
 	}
 
+	// an account a provider sign-in made: the sign-ins waiting to be linked, and the names that link them
+	renderUnify( data ) {
+		const el = this.#el;
+		const linked = data.linked || [], todo = data.todo || [];
+		el.linkedAccounts.textContent = linked.length ? ( "Includes the accounts: " + linked.map( ( a )=>a.name ).join( ", " ) ) : "";
+		el.unifySection.style.display = data.providerMade ? "" : "none";
+		if( !data.providerMade ) return;
+		el.unifyHint.textContent = todo.length
+			? "To finish linking, give this account a name of its own. Each sign-in below then opens it."
+			: "This account opens with one sign-in. Give it a name of its own and it can hold the others too.";
+		if( !el.unifyName.value ) el.unifyName.value = data.name || "";
+		el.todoLinks.textContent = "";
+		for( const t of todo ) {
+			const row = document.createElement( "div" );
+			row.className = "profile-row";
+			const name = document.createElement( "span" );
+			name.className = "profile-label";
+			name.textContent = t.label;
+			const state = document.createElement( "span" );
+			state.textContent = ( t.as ? t.as + ": " : "" ) + "waiting";
+			const button = document.createElement( "button" );
+			button.className = "button";
+			const inner = document.createElement( "span" );
+			inner.className = "buttonInner";
+			inner.textContent = "Forget";
+			button.appendChild( inner );
+			popups.handleButtonEvents( button, ()=>this.run( { op:"dropLink", provider:t.provider }, t.label + " will not be linked." ) );
+			row.append( name, state, button );
+			el.todoLinks.appendChild( row );
+		}
+	}
+
+	async unify() {
+		const el = this.#el;
+		const account = el.unifyAccount.value.trim(), name = el.unifyName.value.trim();
+		if( account.length < 3 ) return this.status( "Choose an account name of at least 3 characters.", true );
+		if( name.length < 3 ) return this.status( "Choose a display name of at least 3 characters.", true );
+		const r = await this.run( { op:"unify", account, name }, ( r )=>"Account \"" + r.account + "\" created"
+			+ ( r.linked && r.linked.length ? "; linked " + r.linked.join( ", " ) : "" )
+			+ ( r.failed && r.failed.length ? "; could not link " + r.failed.join( ", " ) : "" ) + "." );
+		if( r ) el.unifyAccount.value = "";
+	}
+
 	// called straight from the click, so the browser lets the sign-in window open
 	async addProvider( p ) {
 		const popup = window.open( "about:blank", "udbSignIn", "popup,width=520,height=700" );
@@ -566,6 +615,13 @@ export class ProfileContent {
 				this.status( p.label + " sign-in added." );
 				profileState.refresh();
 			} catch( err ) {
+				// this account has no name of its own yet: the sign-in is kept, to link when it has one
+				if( err.reply && err.reply.needAccount ) {
+					profileState.refresh();
+					this.status( p.label + " is waiting to be linked: choose an account name below to finish." );
+					this.#el.unifyAccount.focus();
+					return;
+				}
 				// that sign-in already has an account of its own: offer to make the two one
 				if( !err.reply || !err.reply.merge ) throw err;
 				try { popup.close(); } catch( e ) {}
