@@ -24,13 +24,11 @@ import {Protocol} from "sack.vfs/protocol";
 const  { OAuth2Client} = (await import( "google-auth-library" ).catch( ()=>({ OAuth2Client: null })) );
 import {checkEmail} from "./emailValidator.mjs"
 const client = OAuth2Client?new OAuth2Client():null;
-// default web client id; config.google.clientId replaces it
-const GOOGLE_CLIENT_ID = "710795352839-q4n1q1ckih9erp8g3qfnifplc6o5mmre.apps.googleusercontent.com";
 
 import {enableLogin} from "@d3x0r/user-database-remote/enableLogin.mjs";
 
 
-import {config,publicUrls,registerReply} from "./config.mjs";
+import {config,registerReply} from "./config.mjs";
 
 import {handleRequest as socketHandleRequest} from "@d3x0r/socket-service";
 const withLoader = true;//process.env.SELF_LOADED;
@@ -49,7 +47,7 @@ import {UserDb,User,Device,UniqueIdentifier,go,l as db,settle} from "./userDb.mj
 import {sameService, domainName} from "./db/Service.mjs"
 import {sameSash} from "./db/Sash.mjs"
 import {ServiceData, serviceGetData, serviceSetData, mergeFields, splitPatch, userView, userPatch, domainVisible, originHost} from "./db/ServiceData.mjs"
-import {Providers, callbackPage} from "./providers.mjs"
+import {Providers, callbackPage, relayPage, GOOGLE_CLIENT_ID} from "./providers.mjs"
 import {mayGrant, grantTag, isGrantTag, requestApproval, pendingFor, decide, watch, cancelFor, isAdmitted, isWaiting, addressOf} from "./approvals.mjs"
 const providers = new Providers( config );
 
@@ -269,7 +267,7 @@ export class UserServer extends Protocol {
 		// start a provider sign-in for the page on this socket; the reply carries where to send the popup
 		const providerStart = ( id, purpose )=>{
 			const scheme = config.certPath ? "https:" : "http:"; // behind a proxy that adds TLS: set publicUrl
-			const base = ( publicUrls() || [] )[0] || ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) );
+			const base = config.publicUrl || ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) );
 			if( !pageOrigin ) return { ok:false, message:"Sign-in with a provider needs a web page." };
 			const rec = providers.begin( id, { owner:MyWS.state, origin:pageOrigin, redirect:base.replace( /\/$/, "" ) + "/auth/callback", purpose } );
 			if( !rec ) return { ok:false, message:"That sign-in is not offered here." };
@@ -972,13 +970,18 @@ export class UserServer extends Protocol {
 		let q = null;
 		// sack parses the query off the address into req.CGI; a plain server leaves it in req.query
 		q = new URLSearchParams( req.CGI && Object.keys( req.CGI ).length ? req.CGI : ( req.query || "" ) );
+		if( ![ ...q.keys() ].length ) {
+			// nothing in the address: a directly signed identity is waiting after the #
+			res.writeHead( 200, { "Content-Type":"text/html; charset=utf-8", "Cache-Control":"no-store", "Referrer-Policy":"no-referrer" } );
+			return res.end( relayPage() );
+		}
 		const state = q.get( "state" ) || "";
 		const rec = providers.pending( state );
 		if( !rec ) return page( { origin:"", state, error:"This sign-in has expired; close this window and start again." } );
-		if( !q.get( "code" ) )
+		if( !q.get( "code" ) && !q.get( "id_token" ) )
 			return page( { origin:rec.origin, state, error: q.get( "error" ) === "access_denied" ? "Sign-in cancelled." : "The sign-in was not completed." } );
 		try {
-			await providers.complete( state, q.get( "code" ) );
+			await providers.complete( state, q.get( "code" ), q.get( "id_token" ) );
 			page( { origin:rec.origin, state, code:rec.code, ask:!( await originKnown( rec ) )
 			      , who:rec.identity.email || rec.identity.name } );
 		} catch( err ) {

@@ -12,7 +12,7 @@ import assert from "node:assert/strict"
 import path from "node:path"
 import fs from "node:fs"
 import http from "node:http"
-import {randomBytes} from "node:crypto"
+import {randomBytes, generateKeyPairSync, sign} from "node:crypto"
 import {spawn} from "node:child_process"
 import {fileURLToPath} from "node:url"
 
@@ -28,8 +28,27 @@ const fake = "http://localhost:" + fakePort;
 const provider = { who:{ sub:"1001", email:"ann@example.test", email_verified:true, name:"Ann Example" }
 	, badNonce:false, badAudience:false, codes:new Map() };
 const b64 = ( o )=>Buffer.from( JSON.stringify( o ) ).toString( "base64url" );
+// the key the pretend provider signs directly handed identities with, and one it does not publish
+const signing = generateKeyPairSync( "rsa", { modulusLength:2048 } ), stranger = generateKeyPairSync( "rsa", { modulusLength:2048 } );
+function signed( claims, key ) {
+	const body = b64( { alg:"RS256", kid:"k1", typ:"JWT" } ) + "." + b64( claims );
+	return body + "." + sign( "RSA-SHA256", Buffer.from( body ), key.privateKey ).toString( "base64url" );
+}
 const fakeServer = http.createServer( ( req, res )=>{
 	const url = new URL( req.url, fake );
+	if( url.pathname === "/jwks" ) {
+		res.writeHead( 200, { "Content-Type":"application/json" } );
+		return res.end( JSON.stringify( { keys:[ Object.assign( signing.publicKey.export( { format:"jwk" } ), { kid:"k1", alg:"RS256", use:"sig" } ) ] } ) );
+	}
+	if( url.pathname === "/authorize" && url.searchParams.get( "response_type" ) === "id_token" ) {
+		// no code to trade: the signed identity goes back after the #
+		const claims = Object.assign( { iss:fake, aud:url.searchParams.get( "client_id" ), nonce:url.searchParams.get( "nonce" )
+			, exp:Math.floor( Date.now() / 1000 ) + 300 }, provider.who );
+		const back = url.searchParams.get( "redirect_uri" ) + "#" + new URLSearchParams( {
+			state:url.searchParams.get( "state" ), id_token:signed( claims, provider.forged ? stranger : signing ) } );
+		res.writeHead( 302, { Location:back } );
+		return res.end();
+	}
 	if( url.pathname === "/authorize" ) {
 		const code = "code-" + Math.random().toString( 36 ).slice( 2 );
 		provider.codes.set( code, { nonce:url.searchParams.get( "nonce" ), client:url.searchParams.get( "client_id" ), who:provider.who } );
@@ -70,7 +89,8 @@ fs.writeFileSync( path.join( work, "config.jsox" ), JSOX.stringify( { allowGuest
 	  fake:   Object.assign( { label:"Fake", clientId:"fake-client", clientSecret:"fake-secret" }, endpoints )
 	, closed: Object.assign( { label:"Closed", clientId:"fake-client", clientSecret:"fake-secret", create:false }, endpoints )
 	, off:    Object.assign( { label:"Off", clientId:"fake-client", clientSecret:"fake-secret", enabled:false }, endpoints )
-	, google: { } // known provider with no client id: not offered
+	, open:   { label:"Open", clientId:"fake-client", authorize:fake + "/authorize", issuer:fake, jwks:fake + "/jwks" } // no secret
+	, yahoo: { } // known provider with no client id: not offered
 } } ) + "\n" );
 
 const server = spawn( process.execPath
@@ -172,7 +192,13 @@ async function connectWhenUp( protocol, origin ) {
 async function popup( url ) {
 	const there = await fetch( url, { redirect:"manual" } );
 	assert.equal( there.status, 302, "the provider sends the popup back" );
-	const back = there.headers.get( "location" );
+	let back = there.headers.get( "location" );
+	if( back.startsWith( own + "/auth/callback#" ) ) {
+		// what a browser does: load the page (the part after # stays behind), which sends itself on with it as a query
+		const relay = await ( await fetch( back.split( "#" )[0] ) ).text();
+		assert.ok( relay.includes( "location.hash" ), "the bare callback passes the # part on" );
+		back = back.replace( "#", "?" );
+	}
 	assert.ok( back.startsWith( own + "/auth/callback?" ), "back to this server's callback: " + back );
 	const page = await ( await fetch( back ) ).text();
 	const m = /const msg=(\{.*?\}), origin=(".*?");/.exec( page );
@@ -201,7 +227,7 @@ try {
 
 	await test( "only providers that are configured and switched on are offered", async ()=>{
 		const r = await page.ask( { op:"providers" } );
-		assert.deepEqual( r.list, [ { id:"closed", label:"Closed", icon:null }, { id:"fake", label:"Fake", icon:null } ] );
+		assert.deepEqual( r.list, [ { id:"closed", label:"Closed", icon:null }, { id:"fake", label:"Fake", icon:null }, { id:"open", label:"Open", icon:null } ] );
 		const no = await page.ask( { op:"providerStart", provider:"off" } );
 		assert.equal( no.ok, false );
 	} );
@@ -315,7 +341,7 @@ try {
 		profile = await connect( "profile", own );
 		profile.send( info.svc.key instanceof Array ? info.svc.key[0] : info.svc.key );
 		const before = await profile.next( ( m )=>m.op === "profile" );
-		assert.deepEqual( before.providers.map( ( p )=>[ p.id, p.linked ] ), [ [ "closed", false ], [ "fake", false ] ] );
+		assert.deepEqual( before.providers.map( ( p )=>[ p.id, p.linked ] ), [ [ "closed", false ], [ "fake", false ], [ "open", false ] ] );
 		assert.equal( before.passwordless, false );
 
 		const r = await link();
@@ -369,6 +395,19 @@ try {
 		assert.equal( ( await summary() ).passwordless, false );
 		assert.equal( ( await profileAsk( { op:"setPassword", password:"other", current:"wrong" } ) ).ok, false, "after that the current one is required" );
 		assert.equal( ( await profileAsk( { op:"unlinkProvider", provider:"fake" } ) ).ok, true );
+	} );
+
+	await test( "a provider used without a secret signs the identity itself, and a forged one is refused", async ()=>{
+		provider.who = { sub:"3003", email:"cy@example.test", email_verified:true, name:"Cy Example" };
+		const s = await connect( "login", own );
+		const { start, reply } = await signIn( s, "open" );
+		assert.ok( start.url.includes( "response_type=id_token" ) );
+		assert.equal( reply.success, true ); assert.equal( reply.name, "Cy Example" );
+		provider.forged = true;
+		const bad = await signIn( await connect( "login", own ), "open" );
+		provider.forged = false;
+		assert.equal( bad.reply, null );
+		assert.ok( bad.end.msg.error, "a token signed by someone else opens nothing" );
 	} );
 
 	await test( "the accounts and their sign-ins survive a look from a fresh password login", async ()=>{

@@ -237,15 +237,22 @@ providers: {
 ```
 
 A provider is offered when it has a `clientId` and is not `enabled:false`; the login form then shows a
-"Sign in with ..." button for it.  Register `<this server>/auth/callback` with each provider as the
+"Sign in with ..." button for it.
+
+No `clientSecret` is needed for a provider that publishes its signing keys (`jwks`; Google is set up
+that way): it is asked for a signed identity directly, and the signature is checked here.  `google:{}`
+is enough to offer Google with this server's built-in client id (or the older top-level
+`google:{ clientId }`).  The redirect address still has to be registered with the provider.  Register `<this server>/auth/callback` with each provider as the
 redirect address, and set `publicUrl` in `config.jsox` when the server is reached through a proxy that
 adds TLS.
 
 ### Public address
 
 `publicUrl:"https://login.example.com"` in `config.jsox` is where browsers reach this server;
-`publicUrls:[ "https://a.example.com", "https://b.example.com" ]` names more than one public node (the
-first is used for provider redirects).  A service usually dials the server over localhost or a private
+`publicUrls:[ "https://a.example.com", "https://b.example.com" ]` names more than one public node
+(`publicAddresses` / `publicAddress` are read the same way; an entry without a scheme gets this
+server's own).  Provider redirects go back to the address the page itself used, unless the single
+`publicUrl` is set.  A service usually dials the server over localhost or a private
 link, so the reply to its `register` carries the list as `publicUrls`, and the service hands those to
 browsers instead of the address it dialled.  With neither set the field is left out.  Through
 `@d3x0r/user-database-remote`: `UserDbRemote.publicUrls` (the list or null), `UserDbRemote.tower` (the

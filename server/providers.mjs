@@ -19,13 +19,22 @@
 //   }
 // Register <this server>/auth/callback as the redirect address with each provider.
 // A provider is offered when it has a clientId and is not `enabled:false`.
+//
+// Without a clientSecret, a provider that publishes its signing keys (`jwks`; Google does) is
+// asked for a signed identity directly instead of a code to trade: nothing secret is needed,
+// and the signature is checked here.  `google:{}` uses this server's built-in Google client id
+// (or the older `google:{ clientId }` setting) that way.
 
-import {createHash, randomBytes} from "node:crypto";
+import {createHash, randomBytes, createPublicKey, verify} from "node:crypto";
+
+// default web client id for Google; providers.google.clientId or config.google.clientId replaces it
+export const GOOGLE_CLIENT_ID = "710795352839-q4n1q1ckih9erp8g3qfnifplc6o5mmre.apps.googleusercontent.com";
 
 const known = {
 	google: { label:"Google"
 		, authorize:"https://accounts.google.com/o/oauth2/v2/auth"
 		, token:"https://oauth2.googleapis.com/token"
+		, jwks:"https://www.googleapis.com/oauth2/v3/certs"
 		, issuer:[ "https://accounts.google.com", "accounts.google.com" ]
 		, scope:"openid email profile" },
 	microsoft: { label:"Microsoft"
@@ -76,6 +85,44 @@ function issuerOk( want, iss ) {
 	return want === iss;
 }
 
+// ---- a signed identity that came by way of the browser ----
+const keyCache = new Map(); // jwks address -> { at, keys }
+async function keysOf( p, fresh ) {
+	const had = keyCache.get( p.jwks );
+	if( had && !fresh && Date.now() - had.at < 60 * 60 * 1000 ) return had.keys;
+	const r = await fetch( p.jwks, { headers:{ Accept:"application/json" } } );
+	const set = await r.json().catch( ()=>null );
+	const keys = ( r.ok && set && set.keys instanceof Array ) ? set.keys : [];
+	if( keys.length ) keyCache.set( p.jwks, { at:Date.now(), keys } );
+	return keys;
+}
+async function signedBy( p, token ) {
+	const parts = String( token ).split( "." );
+	if( parts.length !== 3 ) return false;
+	let head = null;
+	try { head = JSON.parse( Buffer.from( parts[0], "base64url" ).toString( "utf8" ) ); } catch( err ) { return false; }
+	if( !head || head.alg !== "RS256" || !head.kid ) return false;
+	let jwk = ( await keysOf( p ) ).find( ( k )=>k.kid === head.kid );
+	if( !jwk ) jwk = ( await keysOf( p, true ) ).find( ( k )=>k.kid === head.kid ); // the provider changed keys
+	if( !jwk || jwk.kty !== "RSA" ) return false;
+	try {
+		return verify( "RSA-SHA256", Buffer.from( parts[0] + "." + parts[1] ), createPublicKey( { key:jwk, format:"jwk" } )
+			, Buffer.from( parts[2], "base64url" ) );
+	} catch( err ) { return false; }
+}
+
+// who an id token names, once it is known to be meant for this application and this sign-in
+function identityOf( p, rec, token ) {
+	let c = null;
+	try { c = JSON.parse( Buffer.from( String( token ).split( "." )[1], "base64url" ).toString( "utf8" ) ); } catch( err ) {}
+	const aud = c && ( c.aud instanceof Array ? c.aud : [ c.aud ] );
+	if( !c || !c.sub || !aud.includes( p.clientId ) || c.nonce !== rec.nonce
+	  || !( c.exp * 1000 > Date.now() ) || !issuerOk( p.issuer, c.iss ) )
+		throw new Error( p.label + " sent an identity this server cannot accept." );
+	return { sub:String( c.sub ), email:c.email || null, emailVerified:c.email_verified === true || c.email_verified === "true"
+		, name:c.name || c.preferred_username || null };
+}
+
 export class Providers {
 	#byId = new Map();
 	#states = new Map();  // state -> record, from the start of a sign-in until its code is redeemed
@@ -88,12 +135,18 @@ export class Providers {
 			const c = conf[id];
 			if( !c || "object" !== typeof c ) continue;
 			// the provider's own spelling is accepted too
-			const clientId = c.clientId || c.client_id, clientSecret = c.clientSecret || c.client_secret;
+			const clientId = c.clientId || c.client_id
+				|| ( id === "google" && ( ( config.google && config.google.clientId ) || GOOGLE_CLIENT_ID ) ) || null;
+			const clientSecret = c.clientSecret || c.client_secret;
 			if( c.enabled === false ) continue;
 			if( !clientId ) { console.log( "sign-in provider", id, "has no clientId; not offered" ); continue; }
 			const p = Object.assign( { id, label:id, scope:"openid email profile", pkce:true, create:true, icon:icons[id] || null }
 				, known[id], c, { clientId, clientSecret } );
-			if( !p.authorize || !p.token ) { console.log( "sign-in provider", id, "needs authorize and token addresses; not offered" ); continue; }
+			// "code": trade a code for the identity (needs the secret, or a provider that takes none);
+			// "id_token": the provider signs the identity and hands it over directly
+			if( !p.flow ) p.flow = ( !clientSecret && p.jwks ) ? "id_token" : "code";
+			if( p.flow === "id_token" && !p.jwks ) { console.log( "sign-in provider", id, "needs a jwks address to be used without a secret; not offered" ); continue; }
+			if( !p.authorize || ( p.flow !== "id_token" && !p.token ) ) { console.log( "sign-in provider", id, "needs authorize and token addresses; not offered" ); continue; }
 			this.#byId.set( id, p );
 		}
 	}
@@ -116,10 +169,11 @@ export class Providers {
 			, owner, origin, redirect, purpose:purpose || "login"
 			, expires:Date.now() + this.lifetime, identity:null, code:null };
 		this.#states.set( rec.state, rec );
-		const q = new URLSearchParams( { response_type:"code", client_id:p.clientId, redirect_uri:redirect
+		const direct = p.flow === "id_token";
+		const q = new URLSearchParams( { response_type:direct ? "id_token" : "code", client_id:p.clientId, redirect_uri:redirect
 			, scope:p.scope, state:rec.state } );
-		if( !p.userinfo || p.issuer ) q.set( "nonce", rec.nonce );
-		if( p.pkce ) {
+		if( direct || !p.userinfo || p.issuer ) q.set( "nonce", rec.nonce );
+		if( p.pkce && !direct ) {
 			q.set( "code_challenge", b64url( createHash( "sha256" ).update( rec.verifier ).digest() ) );
 			q.set( "code_challenge_method", "S256" );
 		}
@@ -136,10 +190,19 @@ export class Providers {
 
 	// the provider sent the person back with ?code= ; find out who they are.
 	// Resolves with the record, which now carries .identity and a one-time .code.
-	async complete( state, code ) {
+	// (or, for a provider used without a secret, with a signed id_token)
+	async complete( state, code, idToken ) {
 		const rec = this.pending( state );
 		if( !rec ) throw new Error( "This sign-in has expired; please start again." );
 		const p = rec.provider;
+		if( p.flow === "id_token" ) {
+			// it came through the browser, so the provider's signature is what makes it true
+			if( !idToken || !( await signedBy( p, idToken ) ) ) throw new Error( p.label + " sent an identity this server cannot accept." );
+			rec.identity = Object.assign( { provider:p.id, label:p.label }, identityOf( p, rec, idToken ) );
+			rec.code = random();
+			this.#codes.set( rec.code, rec );
+			return rec;
+		}
 		const form = new URLSearchParams( { grant_type:"authorization_code", code, redirect_uri:rec.redirect
 			, client_id:p.clientId } );
 		if( p.clientSecret ) form.set( "client_secret", p.clientSecret );
@@ -153,14 +216,7 @@ export class Providers {
 		if( tok.id_token ) {
 			// it came straight from the provider over TLS, in answer to our own secret;
 			// what is left to check is that it is meant for this application and this sign-in
-			let c = null;
-			try { c = JSON.parse( Buffer.from( tok.id_token.split( "." )[1], "base64url" ).toString( "utf8" ) ); } catch( err ) {}
-			const aud = c && ( c.aud instanceof Array ? c.aud : [ c.aud ] );
-			if( !c || !c.sub || !aud.includes( p.clientId ) || c.nonce !== rec.nonce
-			  || !( c.exp * 1000 > Date.now() ) || !issuerOk( p.issuer, c.iss ) )
-				throw new Error( p.label + " sent an identity this server cannot accept." );
-			who = { sub:String( c.sub ), email:c.email || null, emailVerified:c.email_verified === true || c.email_verified === "true"
-				, name:c.name || c.preferred_username || null };
+			who = identityOf( p, rec, tok.id_token );
 		} else if( p.userinfo && tok.access_token ) {
 			const r = await fetch( p.userinfo, { headers:{ Authorization:"Bearer " + tok.access_token, Accept:"application/json" } } );
 			const c = await r.json().catch( ()=>null );
@@ -190,6 +246,17 @@ export class Providers {
 
 const esc = ( s )=>String( s ).replace( /[&<>"]/g, ( c )=>( { "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" } )[c] );
 const js = ( v )=>JSON.stringify( v ).replace( /</g, "\\u003c" );
+
+// A provider that hands the identity over directly puts it after the # of the address, which
+// only the browser sees; this page sends it on to the same address as a query.
+export function relayPage() {
+	return [ '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Sign in</title>'
+		, '<style>body{font-family:sans-serif;background:#222;color:#eee;text-align:center;padding:2em 1em}</style></head><body>'
+		, '<p id="note">Signing in...</p><script>'
+		, 'if( location.hash.length > 1 ) location.replace( location.pathname + "?" + location.hash.slice( 1 ) );'
+		, 'else document.getElementById( "note" ).textContent = "This sign-in has expired; close this window and start again.";'
+		, '</script></body></html>' ].join( "\n" );
+}
 
 // The page the popup ends on.  It gives the result to the page that opened it and to
 // nobody else.  `ask`: the opener is not a site this server knows, so the person
