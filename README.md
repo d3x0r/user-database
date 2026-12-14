@@ -250,8 +250,8 @@ adds TLS.
 
 `publicUrl:"https://login.example.com"` in `config.jsox` is where browsers reach this server;
 `publicUrls:[ "https://a.example.com", "https://b.example.com" ]` names more than one public node
-(`publicAddresses` / `publicAddress` are read the same way; an entry without a scheme gets this
-server's own).  Provider redirects go back to the address the page itself used, unless the single
+(`publicAddresses` / `publicAddress` are read the same way; an entry without a scheme is
+taken as https).  Provider redirects go back to the address the page itself used, unless the single
 `publicUrl` is set.  A service usually dials the server over localhost or a private
 link, so the reply to its `register` carries the list as `publicUrls`, and the service hands those to
 browsers instead of the address it dialled.  With neither set the field is left out.  Through

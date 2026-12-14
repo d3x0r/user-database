@@ -29,7 +29,7 @@ const client = OAuth2Client?new OAuth2Client():null;
 import {enableLogin} from "@d3x0r/user-database-remote/enableLogin.mjs";
 
 
-import {config,registerReply} from "./config.mjs";
+import {config,registerReply,publicAddress} from "./config.mjs";
 
 import {handleRequest as socketHandleRequest} from "@d3x0r/socket-service";
 const withLoader = true;//process.env.SELF_LOADED;
@@ -270,7 +270,7 @@ export class UserServer extends Protocol {
 		const providerStart = ( id, purpose )=>{
 			const scheme = ( config.certPath || process.env.SSL_PATH ) ? "https:" : "http:"; // behind a proxy that adds TLS: set publicUrl
 			// a page served by this server says how it was reached, scheme included; otherwise go by the certificates
-			const base = config.publicUrl || ( pageIsOurs ? pageOrigin : ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) ) );
+			const base = ( config.publicUrl && publicAddress( config.publicUrl ) ) || ( pageIsOurs ? pageOrigin : ( scheme + "//" + ( ws.ws.headers["Host"] || ws.ws.headers["host"] ) ) );
 			if( !pageOrigin ) return { ok:false, message:"Sign-in with a provider needs a web page." };
 			const rec = providers.begin( id, { owner:MyWS.state, origin:pageOrigin, redirect:base.replace( /\/$/, "" ) + "/auth/callback", purpose } );
 			if( !rec ) return { ok:false, message:"That sign-in is not offered here." };
